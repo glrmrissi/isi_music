@@ -194,12 +194,6 @@ impl App {
         match self.ensure_spotify_player() {
             PlayerReadiness::Ready => {
                 if let Some(player) = &mut self.player_mgr.player {
-                    if let Some(track) = tracks.get(index) {
-                        self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
-                            "Playing {}…",
-                            track.name
-                        )));
-                    }
                     player.set_queue(uris, index);
                     self.player_mgr.playing_tracks = tracks.clone();
                     if let Some(track) = tracks.get(index) {
@@ -287,10 +281,6 @@ impl App {
                     player.set_queue_tracks(tracks, index);
                     self.player_mgr.playing_tracks = Vec::new();
                     if let Some(track) = tracks.get(index) {
-                        self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
-                            "Playing {}…",
-                            track.name
-                        )));
                         self.state.playback.title = track.name.clone();
                         self.state.playback.artist = track.artist.clone();
                         self.state.playback.album = track.album.clone();
@@ -421,10 +411,6 @@ impl App {
         match readiness {
             PlayerReadiness::Ready => {
                 if let Some(player) = &mut self.player_mgr.player {
-                    self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
-                        "Playing {}…",
-                        track.name
-                    )));
                     player.set_queue(vec![track.uri.clone()], 0);
                     self.player_mgr.playing_tracks = vec![track.clone()];
                     self.state.playback.title = track.name.clone();
