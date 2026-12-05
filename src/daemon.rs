@@ -63,8 +63,13 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
         Arc::new(LastfmClient::new(get_api_key(), get_api_secret(), sk))
     });
 
+    // IPC endpoint (Unix socket on Unix, named pipe on Windows). Bound before
+    // the expensive Spotify auth so a second instance fails fast.
+    let mut listener =
+        IpcListener::bind().map_err(|e| anyhow::anyhow!("failed to bind IPC endpoint: {e}"))?;
+
     let mut spotify = crate::spotify::SpotifyClient::new().await?;
-    let access_token = spotify.get_access_token().await;
+    let access_token = spotify.get_access_token().await?;
     crate::player::ensure_streaming_auth().await?;
 
     let mut player: Box<dyn AudioPlayer> = Box::new(
@@ -116,9 +121,6 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
         }
     };
 
-    // IPC endpoint (Unix socket on Unix, named pipe on Windows)
-    let mut listener = IpcListener::bind()?;
-
     info!("daemon ready — {}", listener.describe());
 
     // Playback tracking (for scrobble + status)
@@ -139,13 +141,17 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
             accept = listener.accept() => {
                 let Ok(stream) = accept else { continue };
                 let (r, mut w) = tokio::io::split(stream);
-                let limited = tokio::io::AsyncReadExt::take(r, 4096);
+                let limited = tokio::io::AsyncReadExt::take(r, 4097);
                 let mut reader = BufReader::new(limited);
                 let mut line = String::new();
-                match reader.read_line(&mut line).await {
-                    Ok(_) if line.len() > 4096 => { continue }
-                    Ok(_) => {}
-                    Err(_) => { continue }
+                match tokio::time::timeout(
+                    Duration::from_secs(5),
+                    reader.read_line(&mut line),
+                )
+                .await
+                {
+                    Ok(Ok(_)) if line.len() <= 4096 => {}
+                    _ => { continue }
                 }
 
                 let cmd = line.trim().to_string();
@@ -253,14 +259,22 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                             }
                         }
                         "quit" => {
-                            let _ = w.write_all(b"bye\n").await;
+                            let _ = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                w.write_all(b"bye\n"),
+                            )
+                            .await;
                             break;
                         }
                         _ => "unknown command".into(),
                     }
                 };
 
-                let _ = w.write_all(format!("{response}\n").as_bytes()).await;
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    w.write_all(format!("{response}\n").as_bytes()),
+                )
+                .await;
             }
 
             _ = tokio::time::sleep(Duration::from_millis(500)) => {
@@ -535,12 +549,15 @@ async fn load_playlist(
         for t in batch {
             uris.push(t.uri.clone());
             track_list.push(TrackInfo {
-                name: t.name,
-                artist: t.artist,
+                name: crate::app::metadata::sanitize_inline(&t.name).into_owned(),
+                artist: crate::app::metadata::sanitize_inline(&t.artist).into_owned(),
                 album: t.album,
                 duration_ms: t.duration_ms,
                 uri: t.uri,
             });
+        }
+        if page_items == 0 {
+            break;
         }
         offset += page_items;
         if offset >= total {
@@ -578,8 +595,8 @@ async fn load_liked(
             }
             uris.push(t.uri.clone());
             track_list.push(TrackInfo {
-                name: t.name,
-                artist: t.artist,
+                name: crate::app::metadata::sanitize_inline(&t.name).into_owned(),
+                artist: crate::app::metadata::sanitize_inline(&t.artist).into_owned(),
                 album: t.album,
                 duration_ms: t.duration_ms,
                 uri: t.uri,

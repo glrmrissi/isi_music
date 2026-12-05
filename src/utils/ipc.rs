@@ -36,14 +36,26 @@ pub const PIPE_NAME: &str = r"\\.\pipe\isi-music";
 
 /// Send a command to a running daemon and return its response.
 pub async fn send_command(cmd: &str) -> Result<String> {
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let mut stream = connect().await?;
-    stream.write_all(format!("{cmd}\n").as_bytes()).await?;
-    stream.shutdown().await?;
+    let mut stream = tokio::time::timeout(Duration::from_secs(5), connect())
+        .await
+        .map_err(|_| anyhow::anyhow!("timed out connecting to the daemon"))??;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        stream.write_all(format!("{cmd}\n").as_bytes()),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("timed out writing to the daemon"))??;
+    tokio::time::timeout(Duration::from_secs(5), stream.shutdown())
+        .await
+        .map_err(|_| anyhow::anyhow!("timed out writing to the daemon"))??;
 
     let mut buf = String::new();
-    stream.read_to_string(&mut buf).await?;
+    tokio::time::timeout(Duration::from_secs(30), stream.read_to_string(&mut buf))
+        .await
+        .map_err(|_| anyhow::anyhow!("timed out waiting for daemon response"))??;
     Ok(buf.trim().to_string())
 }
 
@@ -85,24 +97,57 @@ mod unix {
 
     pub struct IpcListener {
         inner: TokioListener,
+        _lock: std::fs::File,
     }
 
     impl IpcListener {
         pub fn bind() -> io::Result<Self> {
             let path = super::socket_path();
+            let lock_path = path.with_extension("lock");
+            let lock = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(false)
+                .open(&lock_path)?;
+            {
+                use std::os::unix::io::AsRawFd;
+                let rc = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+                if rc != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AddrInUse,
+                        "another isi-music daemon instance is already running",
+                    ));
+                }
+            }
+            // Holding the lock means any leftover socket file is stale.
             if path.exists()
                 && let Err(e) = std::fs::remove_file(&path)
             {
                 tracing::warn!("failed to remove stale socket {}: {e}", path.display());
             }
-            let listener = TokioListener::bind(&path)?;
+            let listener = TokioListener::bind(&path).map_err(|e| {
+                if e.kind() == io::ErrorKind::AddrInUse {
+                    io::Error::new(
+                        e.kind(),
+                        format!(
+                            "socket {} is still in use; remove it manually and retry",
+                            path.display()
+                        ),
+                    )
+                } else {
+                    e
+                }
+            })?;
             // Socket perms come from umask and can be world-connectable.
             use std::os::unix::fs::PermissionsExt;
             if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
             {
                 tracing::warn!("failed to tighten socket perms on {}: {e}", path.display());
             }
-            Ok(Self { inner: listener })
+            Ok(Self {
+                inner: listener,
+                _lock: lock,
+            })
         }
 
         pub async fn accept(&mut self) -> io::Result<UnixStream> {
@@ -129,7 +174,77 @@ mod unix {
 #[cfg(windows)]
 mod windows {
     use std::io;
-    use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+    use std::os::windows::io::RawHandle;
+    use tokio::net::windows::named_pipe::NamedPipeServer;
+    use windows_sys::Win32::Foundation::{INVALID_HANDLE_VALUE, LocalFree};
+    use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+    use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
+    };
+    use windows_sys::Win32::System::Pipes::{
+        CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    };
+
+    /// SDDL: protected DACL granting full access only to the pipe owner,
+    /// SYSTEM, and Administrators. Default pipe ACLs let any local user
+    /// connect; this keeps CLI commands restricted to the same user.
+    const PIPE_SDDL: &str = "D:P(A;;GA;;;OW)(A;;GA;;;SY)(A;;GA;;;BA)";
+
+    fn create_server(first_instance: bool) -> io::Result<NamedPipeServer> {
+        let sddl: Vec<u16> = PIPE_SDDL.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        struct SdGuard(PSECURITY_DESCRIPTOR);
+        impl Drop for SdGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    LocalFree(self.0 as _);
+                }
+            }
+        }
+        let _guard = SdGuard(sd);
+
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd as _,
+            bInheritHandle: 0,
+        };
+        let name: Vec<u16> = super::PIPE_NAME
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut open_mode = PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED;
+        if first_instance {
+            open_mode |= FILE_FLAG_FIRST_PIPE_INSTANCE;
+        }
+        let handle = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                open_mode,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                PIPE_UNLIMITED_INSTANCES,
+                4096,
+                4096,
+                0,
+                &sa,
+            )
+        };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        unsafe { NamedPipeServer::from_raw_handle(handle as RawHandle) }
+    }
 
     /// Each client connection gets its own pipe server instance:
     /// `accept` waits for a client on the current instance, then immediately
@@ -140,18 +255,13 @@ mod windows {
 
     impl IpcListener {
         pub fn bind() -> io::Result<Self> {
-            let server = ServerOptions::new()
-                .first_pipe_instance(true)
-                .create(super::PIPE_NAME)?;
+            let server = create_server(true)?;
             Ok(Self { server })
         }
 
         pub async fn accept(&mut self) -> io::Result<NamedPipeServer> {
             self.server.connect().await?;
-            let connected = std::mem::replace(
-                &mut self.server,
-                ServerOptions::new().create(super::PIPE_NAME)?,
-            );
+            let connected = std::mem::replace(&mut self.server, create_server(false)?);
             Ok(connected)
         }
 

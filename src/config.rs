@@ -37,6 +37,7 @@ pub struct SessionState {
     pub compact_mode: Option<bool>,
     pub library_selected: Option<usize>,
     pub volume: Option<u8>,
+    pub search_history: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
@@ -161,13 +162,27 @@ impl AppConfig {
                 std::fs::create_dir_all(dir)?;
             }
             let empty = toml::to_string(&AppConfig::default())?;
-            write_atomic(&path, &empty)?;
+            write_atomic_private(&path, &empty)?;
             return Ok(AppConfig::default());
         }
 
         let content = std::fs::read_to_string(&path)
             .with_context(|| format!("Failed to read {}", path.display()))?;
         toml::from_str(&content).with_context(|| format!("Invalid config at {}", path.display()))
+    }
+
+    /// Reads the config file if present without creating it.
+    /// Returns Ok(None) when the file does not exist.
+    pub fn load_existing() -> Result<Option<Self>> {
+        let path = config_path()?;
+        if !path.exists() {
+            return Ok(None);
+        }
+        let content = std::fs::read_to_string(&path)
+            .with_context(|| format!("Failed to read {}", path.display()))?;
+        toml::from_str(&content)
+            .map(Some)
+            .with_context(|| format!("Invalid config at {}", path.display()))
     }
 
     pub fn get_client_id(&self) -> Option<String> {
@@ -284,7 +299,7 @@ impl AppConfig {
 
     pub fn save_to(&self, path: &std::path::Path) -> Result<()> {
         let content = toml::to_string_pretty(self)?;
-        write_atomic(path, &content)
+        write_atomic_private(path, &content)
     }
 }
 

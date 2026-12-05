@@ -9,7 +9,7 @@ use ratatui::Terminal;
 use ratatui_image::picker::Picker;
 #[cfg(unix)]
 use std::fs::OpenOptions;
-use std::io;
+use std::io::{self, IsTerminal};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
 
@@ -47,7 +47,20 @@ fn main() -> Result<()> {
         libc::mallopt(libc::M_TRIM_THRESHOLD, 4096);
     }
 
-    let mut cfg = config::AppConfig::load()?;
+    let config_missing = config::config_path().map(|p| !p.exists()).unwrap_or(true);
+    let mut cfg = match config::AppConfig::load_existing() {
+        Ok(Some(c)) => c,
+        Ok(None) => config::AppConfig::default(),
+        Err(e) if e.downcast_ref::<toml::de::Error>().is_some() => {
+            eprintln!("Invalid config.toml: {e:#}");
+            eprintln!("Moving it aside to config.toml.invalid and starting with defaults.");
+            if let Ok(path) = config::config_path() {
+                let _ = std::fs::rename(&path, path.with_extension("toml.invalid"));
+            }
+            config::AppConfig::default()
+        }
+        Err(e) => return Err(e),
+    };
     let args: Vec<String> = std::env::args().collect();
     let arg1 = args.get(1).map(|s| s.as_str());
 
@@ -264,8 +277,6 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let config_missing = config::config_path().map(|p| !p.exists()).unwrap_or(true);
-
     let mut first_run = false;
     if config_missing {
         first_run = true;
@@ -288,6 +299,8 @@ fn main() -> Result<()> {
     if cfg.spotify_enabled()
         && config::load_refresh_token().is_none()
         && config::load_streaming_refresh_token().is_none()
+        && io::stdin().is_terminal()
+        && io::stdout().is_terminal()
     {
         println!();
         println!("  {YELLOW}First time with Spotify?{RESET} Authenticate now to enable streaming.");
