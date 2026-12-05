@@ -40,26 +40,37 @@ impl TokenManager {
         );
     }
 
-    pub async fn get_access_token(&self) -> Option<String> {
+    /// Returns `Ok(None)` only when there is nothing to authenticate with
+    /// (no access token and no refresh token). Refresh failures propagate
+    /// as `Err` so callers can surface a real error instead of an empty
+    /// result.
+    pub async fn get_access_token(&self) -> Result<Option<String>> {
         let token = read_or_recover(&self.access_token).clone();
-        if token.is_empty() {
-            return None;
-        }
+        let has_refresh = read_or_recover(&self.refresh_token).is_some();
 
         let expires_at = *read_or_recover(&self.expires_at);
-        let needs_refresh = expires_at.map(|e| e <= Utc::now()).unwrap_or(true);
+        let needs_refresh = token.is_empty() || expires_at.is_none_or(|e| e <= Utc::now());
 
         if needs_refresh {
+            if !has_refresh {
+                return Ok(None);
+            }
             match self.do_refresh().await {
-                Ok(new_token) => Some(new_token),
+                Ok(new_token) => Ok(Some(new_token)),
                 Err(e) => {
-                    warn!("Token refresh failed: {e}, forcing re-auth");
-                    None
+                    warn!("Token refresh failed: {e}");
+                    Err(e)
                 }
             }
         } else {
-            Some(token)
+            Ok(Some(token))
         }
+    }
+
+    /// Forces a refresh round-trip regardless of `expires_at`. Used by the
+    /// 401 retry path, where the server rejected a nominally valid token.
+    pub async fn refresh_access_token(&self) -> Result<String> {
+        self.do_refresh().await
     }
 
     async fn do_refresh(&self) -> Result<String> {
@@ -84,10 +95,12 @@ impl TokenManager {
 
         if !status.is_success() {
             let body = serde_json::to_string(&json).unwrap_or_default();
-            if status.as_u16() == 403 {
+            if status.as_u16() == 401 || status.as_u16() == 403 {
                 config::clear_refresh_token();
                 *write_or_recover(&self.refresh_token) = None;
-                anyhow::bail!("SPOTIFY_FORBIDDEN: token refresh returned 403. Details: {body}");
+                anyhow::bail!(
+                    "SPOTIFY_FORBIDDEN: token refresh returned {status}. Details: {body}"
+                );
             }
             anyhow::bail!("token endpoint {status}: {body}");
         }

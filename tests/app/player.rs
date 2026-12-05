@@ -375,7 +375,7 @@ async fn resource_regression_audio_output_loss_keeps_the_player_available_for_re
     assert!(!result.needs_reconnect);
     assert!(!app.state.playback.is_playing);
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some("Audio output device lost. Reconnect the speaker, then press Play to resume.")
     );
 }
@@ -386,8 +386,9 @@ async fn resource_regression_audio_output_restored_clears_the_loss_status() {
     let mut mock = MockPlayer::new(Arc::default(), Arc::default());
     mock.push_notification(crate::player::PlayerNotification::AudioOutputRestored);
     app.player_mgr.player = Some(Box::new(mock));
-    app.state.status_msg =
-        Some("Audio output device lost. Reconnect the speaker, then press Play to resume.".into());
+    app.state.status_msg = Some(crate::ui::StatusMsg::info(
+        "Audio output device lost. Reconnect the speaker, then press Play to resume.",
+    ));
 
     app.player_mgr
         .handle_notifications(&mut app.state, &app.debug_overlay);
@@ -431,7 +432,7 @@ async fn resource_regression_confirmed_free_account_disables_streaming_and_swaps
     assert!(app.player_mgr.player.is_some());
     assert!(app.player_mgr.parked_player.is_none());
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some("Spotify Premium required. Switched to local-only mode.")
     );
 }
@@ -441,15 +442,21 @@ async fn resource_regression_disabled_streaming_blocks_new_spotify_player_creati
     let mut app = App::new_for_test().await;
     app.player_mgr.spotify_streaming_disabled = true;
 
-    let has_player = app
-        .player_mgr
-        .ensure_spotify_player(&app.spotify, &mut app.state, &app.debug_overlay, &app.audio)
-        .await;
+    let readiness = app.player_mgr.ensure_spotify_player(
+        &app.spotify,
+        &mut app.state,
+        &app.debug_overlay,
+        &app.audio,
+        &app.app_event_tx,
+    );
 
-    assert!(!has_player);
+    assert!(matches!(
+        readiness,
+        crate::app::deferred::PlayerReadiness::Unavailable
+    ));
     assert!(app.player_mgr.player.is_none());
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some("Spotify Premium required for streaming")
     );
 }

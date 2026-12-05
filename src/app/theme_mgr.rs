@@ -129,7 +129,8 @@ impl ThemeManager {
         {
             let path = Theme::get_path().unwrap_or_else(|| std::path::PathBuf::from("theme.toml"));
             let content = std::fs::read_to_string(&path)?;
-            let mut theme: Theme = toml::from_str(&content).unwrap_or_default();
+            let mut theme: Theme = toml::from_str(&content)
+                .map_err(|e| anyhow::anyhow!("refusing to overwrite malformed theme.toml: {e}"))?;
             edit(&mut theme);
             let new_content = toml::to_string_pretty(&theme)?;
             crate::config::write_atomic(&path, &new_content)?;
@@ -141,10 +142,11 @@ impl ThemeManager {
     pub fn toggle_reactive(&mut self, enabled: bool) -> anyhow::Result<()> {
         let path = Theme::get_path().unwrap_or_else(|| std::path::PathBuf::from("theme.toml"));
         let content = std::fs::read_to_string(&path)?;
-        let mut theme: Theme = toml::from_str(&content).unwrap_or_default();
+        let mut theme: Theme = toml::from_str(&content)
+            .map_err(|e| anyhow::anyhow!("refusing to overwrite malformed theme.toml: {e}"))?;
         theme.reactive_theme = enabled;
         let new_content = toml::to_string_pretty(&theme)?;
-        std::fs::write(&path, new_content)?;
+        crate::config::write_atomic(&path, &new_content)?;
         Ok(())
     }
 

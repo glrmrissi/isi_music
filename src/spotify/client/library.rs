@@ -23,25 +23,20 @@ impl SpotifyClient {
             info!("Library cache hit: album {album_id} offset={offset}");
             return Ok(cached);
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let offset_str = offset.to_string();
         super::spotify_rate_limit().await;
         let response = self
-            .http
-            .get(format!(
-                "https://api.spotify.com/v1/albums/{album_id}/tracks"
-            ))
-            .bearer_auth(&token)
-            .query(&[
-                ("limit", "50"),
-                ("offset", &offset_str),
-                ("market", "from_token"),
-            ])
-            .send()
+            .send_with_retry(
+                self.http
+                    .get(format!(
+                        "https://api.spotify.com/v1/albums/{album_id}/tracks"
+                    ))
+                    .query(&[
+                        ("limit", "50"),
+                        ("offset", &offset_str),
+                        ("market", "from_token"),
+                    ]),
+            )
             .await?;
 
         let status = response.status();
@@ -102,7 +97,7 @@ impl SpotifyClient {
         }
 
         self.library_cache.save_tracks(&key, &tracks, total);
-        Ok((tracks, total))
+        Ok((crate::app::metadata::sanitize_track_vec(tracks), total))
     }
 
     pub async fn stream_album_tracks(
@@ -166,19 +161,14 @@ impl SpotifyClient {
             info!("Library cache hit: saved albums");
             return Ok(cached);
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let offset_str = offset.to_string();
         super::spotify_rate_limit().await;
         let response = self
-            .http
-            .get("https://api.spotify.com/v1/me/albums")
-            .bearer_auth(&token)
-            .query(&[("limit", "20"), ("offset", &offset_str)])
-            .send()
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/me/albums")
+                    .query(&[("limit", "20"), ("offset", &offset_str)]),
+            )
             .await?;
 
         let status = response.status();
@@ -240,7 +230,7 @@ impl SpotifyClient {
         if offset == 0 {
             self.library_cache.save_albums(&albums, total);
         }
-        Ok((albums, total))
+        Ok((crate::app::metadata::sanitize_album_vec(albums), total))
     }
 
     pub async fn stream_saved_albums(
@@ -314,23 +304,18 @@ impl SpotifyClient {
         let mut after: Option<String> = None;
 
         loop {
-            let token = self
-                .get_access_token()
-                .await
-                .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
             super::spotify_rate_limit().await;
             let mut query = vec![("type", "artist"), ("limit", "50")];
             if let Some(ref a) = after {
                 query.push(("after", a));
             }
-            let response = super::send_with_retry(
-                &token,
-                self.http
-                    .get("https://api.spotify.com/v1/me/following")
-                    .query(&query),
-            )
-            .await?;
+            let response = self
+                .send_with_retry(
+                    self.http
+                        .get("https://api.spotify.com/v1/me/following")
+                        .query(&query),
+                )
+                .await?;
 
             let status = response.status();
             if !status.is_success() {
@@ -412,7 +397,9 @@ impl SpotifyClient {
         {
             return None;
         }
-        let token = self.get_access_token().await?;
+        let Ok(Some(token)) = self.get_access_token().await else {
+            return None;
+        };
         super::spotify_rate_limit().await;
         let json: serde_json::Value = self
             .http
@@ -434,7 +421,9 @@ impl SpotifyClient {
         {
             return None;
         }
-        let token = self.get_access_token().await?;
+        let Ok(Some(token)) = self.get_access_token().await else {
+            return None;
+        };
         super::spotify_rate_limit().await;
         let json: serde_json::Value = self
             .http
@@ -468,11 +457,6 @@ impl SpotifyClient {
             info!("Library cache hit: artist {artist_name} offset={offset}");
             return Ok(cached);
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let query = format!("artist:\"{}\"", artist_name);
         let offset_str = offset.to_string();
         super::spotify_rate_limit().await;
@@ -484,11 +468,11 @@ impl SpotifyClient {
             ("market", "from_token"),
         ];
         let response = self
-            .http
-            .get("https://api.spotify.com/v1/search")
-            .bearer_auth(&token)
-            .query(&query_params)
-            .send()
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/search")
+                    .query(&query_params),
+            )
             .await?;
 
         let status = response.status();
@@ -550,7 +534,7 @@ impl SpotifyClient {
         }
 
         self.library_cache.save_tracks(&key, &tracks, total);
-        Ok((tracks, total))
+        Ok((crate::app::metadata::sanitize_track_vec(tracks), total))
     }
 
     pub async fn stream_saved_shows(
@@ -654,23 +638,18 @@ impl SpotifyClient {
         {
             return Ok((Vec::new(), 0));
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let offset_str = offset.to_string();
         super::spotify_rate_limit().await;
         let response = self
-            .http
-            .get("https://api.spotify.com/v1/me/shows")
-            .bearer_auth(&token)
-            .query(&[
-                ("limit", "20"),
-                ("offset", &offset_str),
-                ("market", "from_token"),
-            ])
-            .send()
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/me/shows")
+                    .query(&[
+                        ("limit", "20"),
+                        ("offset", &offset_str),
+                        ("market", "from_token"),
+                    ]),
+            )
             .await?;
 
         let status = response.status();
@@ -719,7 +698,7 @@ impl SpotifyClient {
             }
         }
 
-        Ok((shows, total))
+        Ok((crate::app::metadata::sanitize_show_vec(shows), total))
     }
 
     pub async fn fetch_show_episodes(
@@ -734,11 +713,6 @@ impl SpotifyClient {
         {
             return Ok((Vec::new(), 0));
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let offset_str = offset.to_string();
         let query: Vec<(&str, &str)> = vec![
             ("limit", "50"),
@@ -748,13 +722,13 @@ impl SpotifyClient {
 
         super::spotify_rate_limit().await;
         let response = self
-            .http
-            .get(format!(
-                "https://api.spotify.com/v1/shows/{show_id}/episodes"
-            ))
-            .bearer_auth(&token)
-            .query(&query)
-            .send()
+            .send_with_retry(
+                self.http
+                    .get(format!(
+                        "https://api.spotify.com/v1/shows/{show_id}/episodes"
+                    ))
+                    .query(&query),
+            )
             .await?;
 
         let status = response.status();
@@ -817,7 +791,7 @@ impl SpotifyClient {
             }
         }
 
-        Ok((tracks, total))
+        Ok((crate::app::metadata::sanitize_track_vec(tracks), total))
     }
 
     pub async fn stream_saved_episodes(
@@ -872,23 +846,18 @@ impl SpotifyClient {
         {
             return Ok((Vec::new(), 0));
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let offset_str = offset.to_string();
         super::spotify_rate_limit().await;
         let response = self
-            .http
-            .get("https://api.spotify.com/v1/me/episodes")
-            .bearer_auth(&token)
-            .query(&[
-                ("limit", "20"),
-                ("offset", &offset_str),
-                ("market", "from_token"),
-            ])
-            .send()
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/me/episodes")
+                    .query(&[
+                        ("limit", "20"),
+                        ("offset", &offset_str),
+                        ("market", "from_token"),
+                    ]),
+            )
             .await?;
 
         let status = response.status();
@@ -937,6 +906,6 @@ impl SpotifyClient {
             }
         }
 
-        Ok((tracks, total))
+        Ok((crate::app::metadata::sanitize_track_vec(tracks), total))
     }
 }

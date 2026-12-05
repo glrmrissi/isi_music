@@ -39,6 +39,7 @@ pub enum UiWidget {
     NowPlaying,
     FullscreenLyrics,
     AlbumArtWithInfo,
+    Settings,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Copy, PartialEq)]

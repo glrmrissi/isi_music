@@ -47,11 +47,6 @@ impl SpotifyClient {
             return Ok(cached);
         }
 
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let offset_str = offset.to_string();
         let limit_str = limit.to_string();
         super::spotify_rate_limit().await;
@@ -63,11 +58,11 @@ impl SpotifyClient {
             ("market", "from_token"),
         ];
         let response = self
-            .http
-            .get("https://api.spotify.com/v1/search")
-            .bearer_auth(&token)
-            .query(&query_params)
-            .send()
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/search")
+                    .query(&query_params),
+            )
             .await?;
 
         let status = response.status();
@@ -260,7 +255,7 @@ impl SpotifyClient {
             }
         }
 
-        let results = FullSearchResults {
+        let mut results = FullSearchResults {
             tracks,
             artists,
             albums,
@@ -274,6 +269,7 @@ impl SpotifyClient {
             shows_total,
             episodes_total,
         };
+        crate::app::metadata::sanitize_search_results(&mut results);
         self.search_cache.insert(cache_key, results.clone()).await;
         Ok(results)
     }

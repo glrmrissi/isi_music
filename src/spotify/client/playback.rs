@@ -1,5 +1,4 @@
 use anyhow::Result;
-use tracing::warn;
 
 use super::super::types::Device;
 use super::SpotifyClient;
@@ -13,19 +12,14 @@ impl SpotifyClient {
         {
             return Ok(());
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         super::spotify_rate_limit().await;
         let body = serde_json::json!({ "uris": [track_uri] });
         let response = self
-            .http
-            .put("https://api.spotify.com/v1/me/player/play")
-            .bearer_auth(&token)
-            .json(&body)
-            .send()
+            .send_with_retry(
+                self.http
+                    .put("https://api.spotify.com/v1/me/player/play")
+                    .json(&body),
+            )
             .await?;
 
         let status = response.status();
@@ -43,22 +37,17 @@ impl SpotifyClient {
         {
             return Ok(());
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         super::spotify_rate_limit().await;
         let body = serde_json::json!({
             "context_uri": playlist_uri,
             "offset": { "uri": track_uri }
         });
         let response = self
-            .http
-            .put("https://api.spotify.com/v1/me/player/play")
-            .bearer_auth(&token)
-            .json(&body)
-            .send()
+            .send_with_retry(
+                self.http
+                    .put("https://api.spotify.com/v1/me/player/play")
+                    .json(&body),
+            )
             .await?;
 
         let status = response.status();
@@ -76,40 +65,25 @@ impl SpotifyClient {
         {
             return Ok(PlaybackState::default());
         }
-        let token = match self.get_access_token().await {
-            Some(t) => t,
-            None => {
-                warn!("No access token for playback fetch");
-                return Ok(PlaybackState::default());
-            }
-        };
-
         super::spotify_rate_limit().await;
-        let response = match self
-            .http
-            .get("https://api.spotify.com/v1/me/player")
-            .bearer_auth(&token)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(e) => {
-                warn!("Failed to fetch playback: {e}");
-                return Ok(PlaybackState::default());
-            }
-        };
+        let response = self
+            .send_with_retry(self.http.get("https://api.spotify.com/v1/me/player"))
+            .await?;
 
         if response.status() == 204 {
             return Ok(PlaybackState::default());
         }
 
-        let json: serde_json::Value = match response.json().await {
-            Ok(j) => j,
-            Err(e) => {
-                warn!("Failed to parse playback response: {e}");
-                return Ok(PlaybackState::default());
-            }
-        };
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            anyhow::bail!("Spotify {status}: {body}");
+        }
+
+        let json: serde_json::Value = response
+            .json()
+            .await
+            .map_err(|e| anyhow::anyhow!("Failed to parse playback response: {e}"))?;
 
         if json.is_null() {
             return Ok(PlaybackState::default());
@@ -222,11 +196,6 @@ impl SpotifyClient {
         {
             return Ok(());
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let was_playing = self.is_playing.load(std::sync::atomic::Ordering::Relaxed);
 
         super::spotify_rate_limit().await;
@@ -237,7 +206,7 @@ impl SpotifyClient {
             "https://api.spotify.com/v1/me/player/play"
         };
 
-        let resp = self.http.put(url).bearer_auth(&token).send().await?;
+        let resp = self.send_with_retry(self.http.put(url)).await?;
         let s = resp.status();
         if !s.is_success() {
             let body = resp.text().await.unwrap_or_default();
@@ -256,17 +225,9 @@ impl SpotifyClient {
         {
             return Ok(());
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         super::spotify_rate_limit().await;
         let resp = self
-            .http
-            .post("https://api.spotify.com/v1/me/player/next")
-            .bearer_auth(&token)
-            .send()
+            .send_with_retry(self.http.post("https://api.spotify.com/v1/me/player/next"))
             .await?;
         let status = resp.status();
         if !status.is_success() {
@@ -285,17 +246,12 @@ impl SpotifyClient {
         {
             return Ok(());
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         super::spotify_rate_limit().await;
         let resp = self
-            .http
-            .post("https://api.spotify.com/v1/me/player/previous")
-            .bearer_auth(&token)
-            .send()
+            .send_with_retry(
+                self.http
+                    .post("https://api.spotify.com/v1/me/player/previous"),
+            )
             .await?;
         let status = resp.status();
         if !status.is_success() {
@@ -314,17 +270,12 @@ impl SpotifyClient {
         {
             return Ok(Vec::new());
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No token"))?;
-
         super::spotify_rate_limit().await;
         let resp = self
-            .http
-            .get("https://api.spotify.com/v1/me/player/devices")
-            .bearer_auth(&token)
-            .send()
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/me/player/devices"),
+            )
             .await?;
 
         let status = resp.status();
@@ -357,19 +308,14 @@ impl SpotifyClient {
         {
             anyhow::bail!("not authenticated");
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No token"))?;
-
         super::spotify_rate_limit().await;
         let body = serde_json::json!({ "device_ids": [device_id], "play": false });
         let resp = self
-            .http
-            .put("https://api.spotify.com/v1/me/player")
-            .bearer_auth(&token)
-            .json(&body)
-            .send()
+            .send_with_retry(
+                self.http
+                    .put("https://api.spotify.com/v1/me/player")
+                    .json(&body),
+            )
             .await?;
 
         let status = resp.status();

@@ -1,4 +1,5 @@
 // TODO: modularize this file (~1171 lines) into smaller modules
+pub mod deferred;
 pub mod fetcher;
 pub mod handlers;
 pub mod integrations;
@@ -62,7 +63,7 @@ pub struct App {
     keybinds_rx: crate::keybinds::KeybindsWatcher,
     pub fetcher: fetcher::FetchCoordinator,
     pub debug_overlay: Arc<DebugOverlay>,
-    settings_panel: Option<crate::ui::SettingsPanel>,
+    pub(crate) settings_panel: Option<crate::ui::SettingsPanel>,
     #[cfg(target_os = "linux")]
     trim_counter: u64,
     audio: crate::config::AudioConfig,
@@ -72,6 +73,11 @@ pub struct App {
     force_clear: bool,
     last_click_time: Option<Instant>,
     last_click_pos: (u16, u16),
+    pub(crate) app_event_tx: tokio::sync::mpsc::UnboundedSender<deferred::AppEvent>,
+    app_event_rx: tokio::sync::mpsc::UnboundedReceiver<deferred::AppEvent>,
+    pub(crate) deferred_action: std::collections::VecDeque<deferred::DeferredAction>,
+    live_search_deadline: Option<Instant>,
+    last_live_query: String,
 }
 
 impl App {
@@ -171,9 +177,9 @@ impl App {
                 .authenticated
                 .load(std::sync::atomic::Ordering::Relaxed)
                 || crate::config::load_streaming_refresh_token().is_some())
-            && crate::player::ensure_streaming_auth().await.is_err()
+            && crate::player::obtain_streaming_token().await.is_err()
         {
-            let warning = "Spotify streaming authentication failed. Local playback remains available; run `isi-music setup-spotify` to retry.".to_string();
+            let warning = "Spotify streaming authentication failed. Local playback remains available; press t > Account > Spotify to retry.".to_string();
             debug_overlay.log(LogLevel::Api, warning.clone());
             startup_warning = Some(match startup_warning {
                 Some(existing) => format!("{existing}; {warning}"),
@@ -203,7 +209,7 @@ impl App {
         state.library_items = crate::ui::library_items(spotify_enabled);
 
         if let Some(msg) = startup_warning {
-            state.status_msg = Some(msg);
+            state.status_msg = Some(crate::ui::StatusMsg::info(msg));
         }
 
         let mut initial_stream_rx = None;
@@ -215,8 +221,8 @@ impl App {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             initial_stream_rx = Some(rx);
             let spotify_clone = Arc::clone(&spotify);
-            tokio::spawn(async move {
-                let _ = spotify_clone.stream_playlists(tx).await;
+            fetcher::spawn_stream(tx, move |tx| async move {
+                spotify_clone.stream_playlists(tx).await
             });
         } else if !spotify_enabled
             && let Some(music_dir) = crate::app::library::resolve_music_dir(&cfg)
@@ -326,6 +332,8 @@ impl App {
 
         state.lastfm_connected = lastfm.is_some();
 
+        let (app_event_tx, app_event_rx) = tokio::sync::mpsc::unbounded_channel();
+
         Ok(Self {
             seek_tx,
             seek_rx,
@@ -381,6 +389,11 @@ impl App {
             force_clear: false,
             last_click_time: None,
             last_click_pos: (0, 0),
+            app_event_tx,
+            app_event_rx,
+            deferred_action: std::collections::VecDeque::new(),
+            live_search_deadline: None,
+            last_live_query: String::new(),
         })
     }
 
@@ -410,15 +423,25 @@ impl App {
         if spotify
             .authenticated
             .load(std::sync::atomic::Ordering::Relaxed)
-            && let Ok(playlists) = spotify.fetch_playlists().await
         {
-            state.playlists = playlists;
-            if !state.playlists.is_empty() {
-                state.playlist_list.select(Some(0));
+            match spotify.fetch_playlists().await {
+                Ok(playlists) => {
+                    state.playlists = playlists;
+                    if !state.playlists.is_empty() {
+                        state.playlist_list.select(Some(0));
+                    }
+                }
+                Err(e) => {
+                    warn!("Initial playlist fetch failed: {e:#}");
+                    state.status_msg = Some(crate::ui::StatusMsg::error(format!(
+                        "Failed to load playlists: {e}"
+                    )));
+                }
             }
         }
 
         let autoplay_enabled = lock_or_recover(&*settings).config.autoplay_enabled();
+        let (app_event_tx, app_event_rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
             seek_tx,
             seek_rx,
@@ -460,31 +483,12 @@ impl App {
             force_clear: false,
             last_click_time: None,
             last_click_pos: (0, 0),
+            app_event_tx,
+            app_event_rx,
+            deferred_action: std::collections::VecDeque::new(),
+            live_search_deadline: None,
+            last_live_query: String::new(),
         }
-    }
-
-    async fn ensure_spotify_player(&mut self) -> bool {
-        if !self.spotify_enabled {
-            self.state.status_msg = Some(
-                "Spotify streaming is not authenticated. Run `isi-music setup-spotify`."
-                    .to_string(),
-            );
-            return false;
-        }
-        self.player_mgr
-            .ensure_spotify_player(
-                &self.spotify,
-                &mut self.state,
-                &self.debug_overlay,
-                &self.audio,
-            )
-            .await
-    }
-
-    async fn ensure_local_player(&mut self) -> bool {
-        self.player_mgr
-            .ensure_local_player(&self.state, &self.debug_overlay)
-            .await
     }
 
     fn save_session(&self) -> Result<()> {
@@ -513,6 +517,7 @@ impl App {
         cfg.session.compact_mode = Some(self.state.compact_mode);
         cfg.session.library_selected = self.state.library_list.selected();
         cfg.session.volume = Some(self.player_mgr.saved_volume);
+        cfg.session.search_history = Some(self.state.search_history.iter().cloned().collect());
         cfg.save()
     }
 
@@ -537,6 +542,7 @@ impl App {
             while let Ok(new_keybinds) = self.keybinds_rx.rx.try_recv() {
                 self.keybinds = new_keybinds;
             }
+            self.poll_app_events();
 
             let now = Instant::now();
             let delta_ms = now.duration_since(self.last_tick).as_millis() as u64;
@@ -558,9 +564,10 @@ impl App {
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
                 self.fetcher.stream_rx = Some(rx);
                 let spotify = Arc::clone(&self.spotify);
-                tokio::spawn(async move {
-                    let _ = spotify.stream_playlists(tx).await;
-                });
+                fetcher::spawn_stream(
+                    tx,
+                    move |tx| async move { spotify.stream_playlists(tx).await },
+                );
             }
             {
                 let (redraw, reconnect) = self
@@ -571,6 +578,30 @@ impl App {
                 }
                 if reconnect {
                     self.player_mgr.session_reconnecting = true;
+                    self.reconnect_player();
+                }
+            }
+            if let Some((name, uri, id)) = self.fetcher.pending_mercury.take() {
+                self.kick_mercury_playlist(name, uri, id);
+                self.needs_redraw = true;
+            }
+
+            if let Some(deadline) = self.live_search_deadline
+                && Instant::now() >= deadline
+            {
+                self.live_search_deadline = None;
+                if self.state.search_active {
+                    let query = self.state.search_query.trim().to_string();
+                    if query.len() >= 3
+                        && query != self.last_live_query
+                        && self.spotify_enabled
+                        && self
+                            .spotify
+                            .authenticated
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        self.submit_search(query, false);
+                    }
                 }
             }
 
@@ -739,7 +770,7 @@ impl App {
             }
 
             if needs_radio_refill {
-                self.radio_refill().await;
+                self.radio_refill();
                 if let Some(player) = &mut self.player_mgr.player
                     && player.next()
                 {
@@ -750,23 +781,16 @@ impl App {
             if needs_sync {
                 self.sync_track_selection();
                 self.sync_queue_display();
-                if self.player_mgr.player.is_none()
-                    && let Ok(Ok(current_pb)) =
-                        tokio::time::timeout(Duration::from_secs(5), self.spotify.fetch_playback())
-                            .await
-                {
-                    self.player_mgr
-                        .merge_playback_from_api(&mut self.state, current_pb);
-                }
+                self.kick_playback_sync();
             }
 
             if needs_product_check {
-                self.verify_streaming_product().await;
+                self.verify_streaming_product();
             }
 
             if needs_reconnect && !self.player_mgr.session_reconnecting {
                 self.player_mgr.session_reconnecting = true;
-                self.reconnect_player().await;
+                self.reconnect_player();
             }
 
             if !self.player_mgr.spotify_streaming_disabled
@@ -779,28 +803,20 @@ impl App {
             {
                 self.player_mgr.last_playback_health_check = Instant::now();
 
-                if let Ok(Some(_token)) =
-                    tokio::time::timeout(Duration::from_secs(5), self.spotify.get_access_token())
-                        .await
-                {}
+                let spotify = Arc::clone(&self.spotify);
+                tokio::spawn(async move {
+                    let _ =
+                        tokio::time::timeout(Duration::from_secs(5), spotify.get_access_token())
+                            .await;
+                });
 
-                if self.player_mgr.player.is_none()
-                    && let Ok(Ok(current_pb)) =
-                        tokio::time::timeout(Duration::from_secs(5), self.spotify.fetch_playback())
-                            .await
-                {
-                    self.player_mgr
-                        .merge_playback_from_api(&mut self.state, current_pb);
-                }
+                self.kick_playback_sync();
 
                 self.player_mgr.initial_sync_done = true;
             }
 
-            if self.player_mgr.session_reconnecting
-                && self.player_mgr.reconnect_attempts > 0
-                && self.player_mgr.reconnect_attempts < 5
-            {
-                self.reconnect_player().await;
+            if self.player_mgr.session_reconnecting && self.player_mgr.reconnect_attempts > 0 {
+                self.reconnect_player();
             }
 
             if let Some(ref arc) = self.player_mgr.band_energies
@@ -818,37 +834,15 @@ impl App {
                 let cmds = self.integrations.poll_mpris_cmds();
                 for cmd in cmds {
                     match cmd {
-                        MprisCmd::Play => {
-                            if self.ensure_spotify_player().await
-                                && let Some(p) = &mut self.player_mgr.player
-                            {
-                                p.play();
-                                self.state.playback.is_playing = true;
-                            } else {
-                                self.state.playback.is_playing = false;
-                            }
-                        }
+                        MprisCmd::Play => self.act_resume(),
                         MprisCmd::Pause => {
                             if let Some(p) = &mut self.player_mgr.player {
                                 p.pause();
                             }
                             self.state.playback.is_playing = false;
                         }
-                        MprisCmd::Next => {
-                            self.ensure_spotify_player().await;
-                            if let Some(p) = &mut self.player_mgr.player {
-                                p.next();
-                            }
-                            self.sync_track_selection();
-                            self.sync_queue_display();
-                        }
-                        MprisCmd::Prev => {
-                            self.ensure_spotify_player().await;
-                            if let Some(p) = &mut self.player_mgr.player {
-                                p.prev();
-                            }
-                            self.sync_track_selection();
-                        }
+                        MprisCmd::Next => self.act_next(),
+                        MprisCmd::Prev => self.act_prev(),
                         MprisCmd::Seek(us) => {
                             // Negative seek positions would wrap to huge u64.
                             let ms = (us / 1000).max(0) as u64;
@@ -878,69 +872,15 @@ impl App {
                 let smtc_cmds = self.integrations.poll_smtc_cmds();
                 for cmd in smtc_cmds {
                     match cmd {
-                        SmtcCmd::Play => {
-                            if let Some(p) = &mut self.player_mgr.player {
-                                p.play();
-                                self.state.playback.is_playing = true;
-                            } else {
-                                self.ensure_spotify_player().await;
-                                if self.player_mgr.player.is_none() {
-                                    self.ensure_local_player().await;
-                                }
-                                if let Some(p) = &mut self.player_mgr.player {
-                                    p.play();
-                                    self.state.playback.is_playing = true;
-                                }
-                            }
-                        }
+                        SmtcCmd::Play => self.act_resume(),
                         SmtcCmd::Pause => {
                             if let Some(p) = &mut self.player_mgr.player {
                                 p.pause();
                                 self.state.playback.is_playing = false;
                             }
                         }
-                        SmtcCmd::Next => {
-                            let player_error = if self.player_mgr.player.is_none()
-                                && !self.ensure_spotify_player().await
-                            {
-                                self.state.status_msg.clone()
-                            } else {
-                                None
-                            };
-                            if let Some(p) = &mut self.player_mgr.player {
-                                if p.next() {
-                                    self.sync_track_selection();
-                                    self.sync_queue_display();
-                                }
-                            } else if self
-                                .spotify
-                                .authenticated
-                                .load(std::sync::atomic::Ordering::Relaxed)
-                            {
-                                self.remote_next_track(player_error).await;
-                            }
-                        }
-                        SmtcCmd::Previous => {
-                            let player_error = if self.player_mgr.player.is_none()
-                                && !self.ensure_spotify_player().await
-                            {
-                                self.state.status_msg.clone()
-                            } else {
-                                None
-                            };
-                            if let Some(p) = &mut self.player_mgr.player {
-                                if p.prev() {
-                                    self.sync_track_selection();
-                                    self.sync_queue_display();
-                                }
-                            } else if self
-                                .spotify
-                                .authenticated
-                                .load(std::sync::atomic::Ordering::Relaxed)
-                            {
-                                self.remote_prev_track(player_error).await;
-                            }
-                        }
+                        SmtcCmd::Next => self.act_next(),
+                        SmtcCmd::Previous => self.act_prev(),
                         SmtcCmd::Seek(ms) => {
                             self.state.playback.progress_ms = ms;
                             self.player_mgr.progress_at_play_start = ms;
@@ -960,169 +900,38 @@ impl App {
                 let media_key_cmds = self.integrations.poll_media_keys();
                 for cmd in media_key_cmds {
                     match cmd {
-                        MediaKey::PlayPause => {
-                            if self.state.playback.is_playing {
-                                if let Some(p) = &mut self.player_mgr.player {
-                                    p.pause();
-                                }
-                                self.state.playback.is_playing = false;
-                            } else if let Some(p) = &mut self.player_mgr.player {
-                                p.play();
-                                self.state.playback.is_playing = true;
-                            } else {
-                                let player_ready = self.ensure_spotify_player().await;
-                                let player_error = (!player_ready)
-                                    .then(|| self.state.status_msg.clone())
-                                    .flatten();
-                                if !player_ready {
-                                    self.ensure_local_player().await;
-                                }
-                                if let Some(p) = &mut self.player_mgr.player {
-                                    if !p.is_playing() {
-                                        p.play();
-                                    }
-                                    self.state.playback.is_playing = true;
-                                } else if self
-                                    .spotify
-                                    .authenticated
-                                    .load(std::sync::atomic::Ordering::Relaxed)
-                                {
-                                    self.remote_toggle_playback(player_error).await;
-                                }
-                            }
-                        }
-                        MediaKey::Next => {
-                            let player_error = if self.player_mgr.player.is_none()
-                                && !self.ensure_spotify_player().await
-                            {
-                                self.state.status_msg.clone()
-                            } else {
-                                None
-                            };
-                            if let Some(p) = &mut self.player_mgr.player {
-                                if p.next() {
-                                    self.sync_track_selection();
-                                    self.sync_queue_display();
-                                }
-                            } else if self
-                                .spotify
-                                .authenticated
-                                .load(std::sync::atomic::Ordering::Relaxed)
-                            {
-                                self.remote_next_track(player_error).await;
-                            }
-                        }
-                        MediaKey::Previous => {
-                            let player_error = if self.player_mgr.player.is_none()
-                                && !self.ensure_spotify_player().await
-                            {
-                                self.state.status_msg.clone()
-                            } else {
-                                None
-                            };
-                            if let Some(p) = &mut self.player_mgr.player {
-                                if p.prev() {
-                                    self.sync_track_selection();
-                                    self.sync_queue_display();
-                                }
-                            } else if self
-                                .spotify
-                                .authenticated
-                                .load(std::sync::atomic::Ordering::Relaxed)
-                            {
-                                self.remote_prev_track(player_error).await;
-                            }
-                        }
+                        MediaKey::PlayPause => self.act_toggle_play(),
+                        MediaKey::Next => self.act_next(),
+                        MediaKey::Previous => self.act_prev(),
                     }
                 }
             }
 
             #[cfg(feature = "album-art")]
-            if let Some(rx) = &mut self.fetcher.album_art_pending {
-                match rx.try_recv() {
-                    Ok((url, bytes)) => {
-                        self.fetcher.album_art_pending = None;
-
-                        if url.is_some() {
-                            self.state.playback.art_url = url;
-                        }
-
-                        #[cfg(windows)]
-                        if let Some(path) = crate::utils::smtc::cache_cover_bytes(&bytes)
-                            && let Some(s) = path.to_str()
-                        {
-                            self.state.playback.cover_path = Some(s.to_string());
-                        }
-
-                        let reactive_enabled = self.theme_mgr.reactive_theme_enabled();
-                        let decoded = tokio::task::spawn_blocking(move || {
-                            let img = image::load_from_memory(&bytes)?;
-                            let img = if img.width() <= 256 && img.height() <= 256 {
-                                img
-                            } else {
-                                img.thumbnail(256, 256)
-                            };
-                            Ok::<_, anyhow::Error>(img)
-                        })
-                        .await;
-                        match decoded {
-                            Ok(Ok(img)) => {
-                                #[cfg(all(feature = "palette", feature = "album-art"))]
-                                if reactive_enabled {
-                                    let swatches = crate::utils::palette::extract_palette(&img, 5);
-                                    tracing::debug!(
-                                        "reactive: swatches={} theme.reactive_theme={}",
-                                        swatches.len(),
-                                        reactive_enabled
-                                    );
-                                    self.theme_mgr.store_swatches(swatches.clone());
-                                    self.theme_mgr.start_reactive(&swatches, &self.ui);
-                                    tracing::debug!("reactive: start_reactive_theme called");
-                                }
-
-                                let image_state = self.picker.new_resize_protocol(img);
-                                self.state.album_art = Some(AlbumArtData {
-                                    image_state: Some(image_state),
-                                });
-                                self.needs_redraw = true;
-                            }
-                            Ok(Err(e)) => {
-                                self.debug_overlay.log(
-                                    LogLevel::Error,
-                                    format!("Failed to decode album art: {e}"),
-                                );
-                            }
-                            Err(e) => {
-                                self.debug_overlay
-                                    .log(LogLevel::Error, format!("Album art task failed: {e}"));
-                            }
-                        }
-                    }
-                    Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                        self.fetcher.album_art_pending = None;
-                    }
-                    Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
-                }
-            }
+            self.poll_album_art();
 
             self.integrations
                 .update_discord(&self.state, &self.current_track_uri);
 
             #[cfg(feature = "album-art")]
-            self.maybe_fetch_album_art().await;
+            self.maybe_fetch_album_art();
 
             let visual_active = self.state.loading
                 || self.state.search_active
                 || self.state.quick_search_active
                 || self.state.command_mode
+                || self.state.help_open
+                || self.state.osd.is_some()
                 || self.state.add_to_playlist_mode
-                || self.state.delete_playlist_confirm
+                || self.state.confirm.is_some()
                 || self.settings_panel.as_ref().is_some_and(|p| p.visible)
                 || self.fetcher.pending_fetch.is_some()
                 || self.fetcher.pending_pagination.is_some()
                 || self.fetcher.local_scan_rx.is_some()
                 || self.fetcher.album_art_pending.is_some()
                 || self.fetcher.lyrics.as_ref().is_some_and(|l| l.is_loading())
+                || !self.deferred_action.is_empty()
+                || self.player_mgr.pending_player_build.is_some()
                 || self.state.status_msg.is_some();
 
             let active = self.state.playback.is_playing || visual_active;
@@ -1170,12 +979,12 @@ impl App {
                             crossterm::event::KeyEventKind::Press
                                 | crossterm::event::KeyEventKind::Repeat
                         ) {
-                            self.handle_key(key_event.code, key_event.modifiers).await?;
+                            self.handle_key(key_event.code, key_event.modifiers)?;
                             event_received = true;
                         }
                     }
                     crossterm::event::Event::Mouse(mouse_event) => {
-                        self.handle_mouse(mouse_event).await?;
+                        self.handle_mouse(mouse_event)?;
                         event_received = true;
                     }
                     _ => {}
@@ -1186,6 +995,13 @@ impl App {
             }
 
             self.player_mgr.interpolate_progress(&mut self.state);
+            if self.state.expire_status() {
+                self.needs_redraw = true;
+            }
+            if self.state.osd.as_ref().is_some_and(|o| o.is_expired()) {
+                self.state.osd = None;
+                self.needs_redraw = true;
+            }
 
             if self.state.playback.is_playing {
                 self.state.spin_angle += delta_ms as f64 * 0.003;
@@ -1216,6 +1032,70 @@ impl App {
         }
 
         Ok(())
+    }
+
+    #[cfg(feature = "album-art")]
+    pub(crate) fn poll_album_art(&mut self) {
+        let Some(rx) = &mut self.fetcher.album_art_pending else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok((url, bytes)) => {
+                self.fetcher.album_art_pending = None;
+                if url.is_some() {
+                    self.state.playback.art_url = url;
+                }
+                let tx = self.app_event_tx.clone();
+                let track_uri = self.current_track_uri.clone();
+                tokio::task::spawn_blocking(move || {
+                    #[cfg(windows)]
+                    let cover_path = crate::utils::smtc::cache_cover_bytes(&bytes)
+                        .and_then(|p| p.to_str().map(str::to_string));
+                    let decoded = image::load_from_memory(&bytes).map(|img| {
+                        if img.width() <= 256 && img.height() <= 256 {
+                            img
+                        } else {
+                            img.thumbnail(256, 256)
+                        }
+                    });
+                    let _ = tx.send(crate::app::deferred::AppEvent::apply(move |app| {
+                        if app.current_track_uri != track_uri {
+                            return;
+                        }
+                        #[cfg(windows)]
+                        if let Some(s) = cover_path {
+                            app.state.playback.cover_path = Some(s);
+                        }
+                        match decoded {
+                            Ok(img) => {
+                                #[cfg(all(feature = "palette", feature = "album-art"))]
+                                if app.theme_mgr.reactive_theme_enabled() {
+                                    let swatches = crate::utils::palette::extract_palette(&img, 5);
+                                    app.theme_mgr.store_swatches(swatches.clone());
+                                    app.theme_mgr.start_reactive(&swatches, &app.ui);
+                                }
+
+                                let image_state = app.picker.new_resize_protocol(img);
+                                app.state.album_art = Some(AlbumArtData {
+                                    image_state: Some(image_state),
+                                });
+                                app.needs_redraw = true;
+                            }
+                            Err(e) => {
+                                app.debug_overlay.log(
+                                    LogLevel::Error,
+                                    format!("Failed to decode album art: {e}"),
+                                );
+                            }
+                        }
+                    }));
+                });
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                self.fetcher.album_art_pending = None;
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+        }
     }
 
     pub fn toggle_lastfm_scrobbling(&mut self) {

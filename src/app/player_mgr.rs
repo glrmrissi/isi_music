@@ -75,7 +75,10 @@ pub struct PlayerManager {
     pub progress_at_play_start: u64,
     pub initial_sync_done: bool,
     pub last_failed_player_attempt: Option<Instant>,
+    pub last_failed_local_attempt: Option<Instant>,
     pub pending_player_restore: Option<PlayerRestore>,
+    pub pending_player_build: Option<(crate::app::deferred::PlayerBuildKind, Instant)>,
+    pub playback_sync_pending: bool,
 }
 
 impl PlayerManager {
@@ -107,7 +110,10 @@ impl PlayerManager {
             progress_at_play_start: 0,
             initial_sync_done: false,
             last_failed_player_attempt: None,
+            last_failed_local_attempt: None,
             pending_player_restore: None,
+            pending_player_build: None,
+            playback_sync_pending: false,
         }
     }
 
@@ -130,101 +136,123 @@ impl PlayerManager {
         })
     }
 
-    pub async fn ensure_spotify_player(
+    pub fn ensure_spotify_player(
         &mut self,
-        spotify: &SpotifyClient,
+        spotify: &Arc<SpotifyClient>,
         state: &mut UiState,
         debug_overlay: &DebugOverlay,
         audio: &crate::config::AudioConfig,
-    ) -> bool {
+        event_tx: &tokio::sync::mpsc::UnboundedSender<crate::app::deferred::AppEvent>,
+    ) -> crate::app::deferred::PlayerReadiness {
+        use crate::app::deferred::PlayerReadiness;
         if self.player.is_some() && !self.local_active {
-            return true;
+            return PlayerReadiness::Ready;
         }
         if self.spotify_streaming_disabled {
-            state.status_msg = Some("Spotify Premium required for streaming".to_string());
-            return false;
+            state.status_msg = Some(crate::ui::StatusMsg::info(
+                "Spotify Premium required for streaming".to_string(),
+            ));
+            return PlayerReadiness::Unavailable;
         }
         if self.parked_player.is_some() && self.local_active {
             std::mem::swap(&mut self.player, &mut self.parked_player);
             self.local_active = false;
             self.band_energies = self.player.as_ref().and_then(|p| p.band_energies());
-            return true;
+            return PlayerReadiness::Ready;
+        }
+        if let Some((_, since)) = self.pending_player_build {
+            if since.elapsed() < Duration::from_secs(30) {
+                return PlayerReadiness::Pending;
+            }
+            tracing::warn!("Pending player build timed out without event; re-issuing");
+            self.pending_player_build = None;
         }
         if let Some(t) = self.last_failed_player_attempt
             && t.elapsed() < Duration::from_secs(10)
         {
-            state.status_msg =
-                Some("Spotify streaming unavailable — retry in a few seconds".to_string());
-            return false;
+            state.status_msg = Some(crate::ui::StatusMsg::error(
+                "Spotify streaming unavailable — retry in a few seconds".to_string(),
+            ));
+            return PlayerReadiness::Unavailable;
         }
         self.last_failed_player_attempt = Some(Instant::now());
-        let token = spotify.get_access_token().await;
-        match NativePlayer::new(token, false, audio.librespot_bitrate(), audio.gapless).await {
-            Ok(mut p) => {
-                match self.pending_player_restore.take() {
-                    Some(r) => r.apply(&mut p),
-                    None => p.set_volume(self.saved_volume),
-                }
-                p.set_visualizer_enabled(state.show_visualizer);
-                p.set_mono_enabled(state.mono_audio);
-                p.set_eq_gains(state.eq_gains);
-                self.band_energies = p.band_energies();
-                self.player = Some(Box::new(p));
-                self.local_active = false;
-                self.last_failed_player_attempt = None;
-                true
-            }
-            Err(e) => {
-                let msg = e.to_string().to_lowercase();
-                if msg.contains("free") || msg.contains("premium") {
-                    self.spotify_streaming_disabled = true;
-                }
-                let status =
-                    if msg.contains("setup-spotify") || msg.contains("streaming authentication") {
-                        "Spotify streaming is not authenticated. Run `isi-music setup-spotify`."
-                            .to_string()
-                    } else {
-                        format!("Failed to create Spotify player: {e:#}")
-                    };
-                state.status_msg = Some(status.clone());
-                debug_overlay.log(LogLevel::Api, format!("{status}: {e:#}"));
-                false
-            }
-        }
+        self.pending_player_build = Some((
+            crate::app::deferred::PlayerBuildKind::Spotify,
+            Instant::now(),
+        ));
+        let spotify = Arc::clone(spotify);
+        let bitrate = audio.librespot_bitrate();
+        let gapless = audio.gapless;
+        let tx = event_tx.clone();
+        tokio::spawn(async move {
+            use crate::app::deferred::PlayerBuildError;
+            let result = match spotify.get_access_token().await {
+                Ok(token) => tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    NativePlayer::new(token, false, bitrate, gapless),
+                )
+                .await
+                .map_err(|_| {
+                    PlayerBuildError::Timeout("Spotify player build timed out".to_string())
+                })
+                .and_then(|r| {
+                    r.map(|p| Box::new(p) as Box<dyn AudioPlayer>)
+                        .map_err(PlayerBuildError::from_anyhow)
+                }),
+                Err(e) => Err(PlayerBuildError::from_anyhow(
+                    e.context("Spotify token refresh failed"),
+                )),
+            };
+            let _ = tx.send(crate::app::deferred::AppEvent::PlayerBuilt {
+                kind: crate::app::deferred::PlayerBuildKind::Spotify,
+                result,
+            });
+        });
+        let _ = debug_overlay;
+        PlayerReadiness::Pending
     }
 
-    pub async fn ensure_local_player(
+    pub fn ensure_local_player(
         &mut self,
-        state: &UiState,
-        debug_overlay: &DebugOverlay,
-    ) -> bool {
+        event_tx: &tokio::sync::mpsc::UnboundedSender<crate::app::deferred::AppEvent>,
+    ) -> crate::app::deferred::PlayerReadiness {
+        use crate::app::deferred::PlayerReadiness;
         if self.player.is_some() && self.local_active {
-            return true;
+            return PlayerReadiness::Ready;
         }
         if self.parked_player.is_some() && !self.local_active {
             std::mem::swap(&mut self.player, &mut self.parked_player);
             self.local_active = true;
             self.band_energies = self.player.as_ref().and_then(|p| p.band_energies());
-            return true;
+            return PlayerReadiness::Ready;
         }
-        match LocalPlayer::new(self.saved_volume, &self.local_db_path) {
-            Ok(mut p) => {
-                p.set_visualizer_enabled(state.show_visualizer);
-                p.set_mono_enabled(state.mono_audio);
-                p.set_eq_gains(state.eq_gains);
-                self.band_energies = p.band_energies();
-                self.player = Some(Box::new(p));
-                self.local_active = true;
-                true
+        if let Some((_, since)) = self.pending_player_build {
+            if since.elapsed() < Duration::from_secs(30) {
+                return PlayerReadiness::Pending;
             }
-            Err(e) => {
-                debug_overlay.log(
-                    LogLevel::Audio,
-                    format!("Failed to create local player: {e}"),
-                );
-                false
-            }
+            tracing::warn!("Pending player build timed out without event; re-issuing");
+            self.pending_player_build = None;
         }
+        if let Some(t) = self.last_failed_local_attempt
+            && t.elapsed() < Duration::from_secs(10)
+        {
+            return PlayerReadiness::Unavailable;
+        }
+        self.pending_player_build =
+            Some((crate::app::deferred::PlayerBuildKind::Local, Instant::now()));
+        let volume = self.saved_volume;
+        let db_path = self.local_db_path.clone();
+        let tx = event_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = LocalPlayer::new(volume, &db_path)
+                .map(|p| Box::new(p) as Box<dyn AudioPlayer>)
+                .map_err(crate::app::deferred::PlayerBuildError::from_anyhow);
+            let _ = tx.send(crate::app::deferred::AppEvent::PlayerBuilt {
+                kind: crate::app::deferred::PlayerBuildKind::Local,
+                result,
+            });
+        });
+        PlayerReadiness::Pending
     }
 
     pub fn merge_playback_from_api(
@@ -314,8 +342,8 @@ impl PlayerManager {
                         state.playback.is_playing = true;
                         if state
                             .status_msg
-                            .as_deref()
-                            .is_some_and(|message| message.starts_with("Audio output device lost"))
+                            .as_ref()
+                            .is_some_and(|m| m.text.starts_with("Audio output device lost"))
                         {
                             state.status_msg = None;
                         }
@@ -328,24 +356,26 @@ impl PlayerManager {
                     PlayerNotification::AudioOutputLost => {
                         state.playback.is_playing = false;
                         debug_overlay.log(LogLevel::Audio, "Audio output device lost".to_string());
-                        state.status_msg = Some(
+                        state.status_msg = Some(crate::ui::StatusMsg::info(
                             "Audio output device lost. Reconnect the speaker, then press Play to resume."
                                 .to_string(),
-                        );
+                        ));
                     }
                     PlayerNotification::AudioOutputRestored => {
                         state.playback.is_playing = true;
                         debug_overlay.log(LogLevel::Audio, "Audio output restored".to_string());
                         if state
                             .status_msg
-                            .as_deref()
-                            .is_some_and(|message| message.starts_with("Audio output device lost"))
+                            .as_ref()
+                            .is_some_and(|m| m.text.starts_with("Audio output device lost"))
                         {
                             state.status_msg = None;
                         }
                     }
                     PlayerNotification::TrackUnavailable => {
-                        state.status_msg = Some("Track unavailable, skipping...".to_string());
+                        state.status_msg = Some(crate::ui::StatusMsg::error(
+                            "Track unavailable, skipping...".to_string(),
+                        ));
                         if player.next() {
                             result.needs_sync = true;
                         } else if parked_has_queue {
@@ -360,7 +390,9 @@ impl PlayerManager {
                     }
                     PlayerNotification::SessionLost => {
                         if !self.spotify_streaming_disabled {
-                            state.status_msg = Some("Session lost, reconnecting...".to_string());
+                            state.status_msg = Some(crate::ui::StatusMsg::info(
+                                "Session lost, reconnecting...".to_string(),
+                            ));
                             result.needs_reconnect = true;
                         }
                     }
@@ -398,8 +430,9 @@ impl PlayerManager {
             LogLevel::Api,
             "Free account confirmed - switched to local-only mode".to_string(),
         );
-        state.status_msg =
-            Some("Spotify Premium required. Switched to local-only mode.".to_string());
+        state.status_msg = Some(crate::ui::StatusMsg::info(
+            "Spotify Premium required. Switched to local-only mode.".to_string(),
+        ));
         self.player = None;
         self.band_energies = None;
         if self.parked_player.is_some() {

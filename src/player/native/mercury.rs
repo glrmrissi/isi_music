@@ -1,5 +1,6 @@
 use crate::spotify::TrackSummary;
 use anyhow::{Context, Result};
+use librespot_core::session::Session;
 use librespot_core::spotify_uri::SpotifyUri;
 use librespot_metadata::{
     Episode as MercuryEpisode, Metadata, Playlist as MercuryPlaylist, Track as MercuryTrack,
@@ -9,99 +10,95 @@ use librespot_protocol::playlist4_external::SelectedListContent as SelectedListC
 use protobuf::Message as _;
 use tracing::{info, warn};
 
-use super::NativePlayer;
+pub async fn fetch_playlist_tracks_via_mercury(
+    session: &Session,
+    playlist_uri: &str,
+) -> Result<Vec<TrackSummary>> {
+    let uri = SpotifyUri::from_uri(playlist_uri)
+        .with_context(|| format!("invalid playlist URI: {playlist_uri}"))?;
+    let SpotifyUri::Playlist {
+        id: playlist_id, ..
+    } = &uri
+    else {
+        anyhow::bail!("not a playlist URI: {playlist_uri}");
+    };
 
-impl NativePlayer {
-    pub async fn fetch_playlist_tracks_via_mercury(
-        &self,
-        playlist_uri: &str,
-    ) -> Result<Vec<TrackSummary>> {
-        let uri = SpotifyUri::from_uri(playlist_uri)
-            .with_context(|| format!("invalid playlist URI: {playlist_uri}"))?;
-        let SpotifyUri::Playlist {
-            id: playlist_id, ..
-        } = &uri
-        else {
-            anyhow::bail!("not a playlist URI: {playlist_uri}");
-        };
+    info!("Fetching playlist via Mercury protocol: {playlist_uri}");
 
-        info!("Fetching playlist via Mercury protocol: {playlist_uri}");
+    let initial = MercuryPlaylist::get(session, &uri)
+        .await
+        .with_context(|| format!("Mercury playlist fetch failed: {playlist_uri}"))?;
 
-        let initial = MercuryPlaylist::get(&self._session, &uri)
+    let total_tracks = initial.length;
+    let playlist_name = initial.name().to_string();
+    info!(
+        "Mercury playlist '{}' has {} total tracks, initial items: {}",
+        playlist_name,
+        total_tracks,
+        initial.contents.items.len(),
+    );
+
+    let mut all_track_uris: Vec<SpotifyUri> = initial
+        .tracks()
+        .filter(|u| matches!(u, SpotifyUri::Track { .. } | SpotifyUri::Episode { .. }))
+        .cloned()
+        .collect();
+
+    let page_size = 100u32;
+    let mut from = all_track_uris.len() as u32;
+    while from < total_tracks as u32 {
+        let length = page_size.min(total_tracks as u32 - from);
+        info!(
+            "Mercury pagination: fetching from={} length={}",
+            from, length
+        );
+        let endpoint = format!(
+            "/playlist/v2/playlist/{}?from={}&length={}",
+            playlist_id.to_base62()?,
+            from,
+            length,
+        );
+        let response = session
+            .spclient()
+            .request(&hyper::Method::GET, &endpoint, None, None)
             .await
-            .with_context(|| format!("Mercury playlist fetch failed: {playlist_uri}"))?;
-
-        let total_tracks = initial.length;
-        let playlist_name = initial.name().to_string();
-        info!(
-            "Mercury playlist '{}' has {} total tracks, initial items: {}",
-            playlist_name,
-            total_tracks,
-            initial.contents.items.len(),
-        );
-
-        let mut all_track_uris: Vec<SpotifyUri> = initial
-            .tracks()
-            .filter(|u| matches!(u, SpotifyUri::Track { .. } | SpotifyUri::Episode { .. }))
-            .cloned()
-            .collect();
-
-        let page_size = 100u32;
-        let mut from = all_track_uris.len() as u32;
-        while from < total_tracks as u32 {
-            let length = page_size.min(total_tracks as u32 - from);
-            info!(
-                "Mercury pagination: fetching from={} length={}",
-                from, length
-            );
-            let endpoint = format!(
-                "/playlist/v2/playlist/{}?from={}&length={}",
-                playlist_id.to_base62()?,
-                from,
-                length,
-            );
-            let response = self
-                ._session
-                .spclient()
-                .request(&hyper::Method::GET, &endpoint, None, None)
-                .await
-                .with_context(|| format!("Mercury playlist range fetch failed at from={from}"))?;
-            let msg = SelectedListContentMsg::parse_from_bytes(&response)
-                .with_context(|| "failed to parse playlist protobuf")?;
-            let selected = SelectedListContent::try_from(&msg)
-                .with_context(|| "failed to convert playlist protobuf")?;
-            let page_count = selected.contents.items.len();
-            for item in selected.contents.items.iter() {
-                if matches!(
-                    item.id,
-                    SpotifyUri::Track { .. } | SpotifyUri::Episode { .. }
-                ) {
-                    all_track_uris.push(item.id.clone());
-                }
+            .with_context(|| format!("Mercury playlist range fetch failed at from={from}"))?;
+        let msg = SelectedListContentMsg::parse_from_bytes(&response)
+            .with_context(|| "failed to parse playlist protobuf")?;
+        let selected = SelectedListContent::try_from(&msg)
+            .with_context(|| "failed to convert playlist protobuf")?;
+        let page_count = selected.contents.items.len();
+        for item in selected.contents.items.iter() {
+            if matches!(
+                item.id,
+                SpotifyUri::Track { .. } | SpotifyUri::Episode { .. }
+            ) {
+                all_track_uris.push(item.id.clone());
             }
-            info!(
-                "Mercury pagination: got {} items, {} tracks (total so far: {})",
-                page_count,
-                selected.contents.items.len(),
-                all_track_uris.len(),
-            );
-            if page_count == 0 {
-                warn!("Mercury pagination returned 0 items, stopping");
-                break;
-            }
-            from += page_count as u32;
         }
-
         info!(
-            "Mercury playlist has {} track/episode URIs total",
-            all_track_uris.len()
+            "Mercury pagination: got {} items, {} tracks (total so far: {})",
+            page_count,
+            selected.contents.items.len(),
+            all_track_uris.len(),
         );
+        if page_count == 0 {
+            warn!("Mercury pagination returned 0 items, stopping");
+            break;
+        }
+        from += page_count as u32;
+    }
 
-        use futures::stream::StreamExt;
+    info!(
+        "Mercury playlist has {} track/episode URIs total",
+        all_track_uris.len()
+    );
 
-        let session = self._session.clone();
-        let concurrency = 20;
-        let results: Vec<(usize, TrackSummary)> =
+    use futures::stream::StreamExt;
+
+    let session = session.clone();
+    let concurrency = 20;
+    let results: Vec<(usize, TrackSummary)> =
             futures::stream::iter(all_track_uris.into_iter().enumerate())
                 .map(|(idx, track_uri)| {
                     let session = session.clone();
@@ -215,14 +212,13 @@ impl NativePlayer {
                 .collect()
                 .await;
 
-        let mut indexed: Vec<(usize, TrackSummary)> = results;
-        indexed.sort_by_key(|(idx, _)| *idx);
-        let tracks: Vec<TrackSummary> = indexed.into_iter().map(|(_, t)| t).collect();
+    let mut indexed: Vec<(usize, TrackSummary)> = results;
+    indexed.sort_by_key(|(idx, _)| *idx);
+    let tracks: Vec<TrackSummary> = indexed.into_iter().map(|(_, t)| t).collect();
 
-        info!(
-            "Mercury playlist fetch complete: {} tracks with metadata",
-            tracks.len()
-        );
-        Ok(tracks)
-    }
+    info!(
+        "Mercury playlist fetch complete: {} tracks with metadata",
+        tracks.len()
+    );
+    Ok(tracks)
 }

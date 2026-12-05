@@ -129,3 +129,89 @@ fn opus_metadata_reads_tags_cover_and_duration() {
         "duration should be ~3000ms, got {duration_ms}ms"
     );
 }
+
+#[test]
+fn sanitize_inline_strips_ansi_and_osc() {
+    use crate::app::metadata::sanitize_inline;
+    let evil = "Cafe\u{1b}[2J\u{1b}]52;c;aGVsbG8=\u{7}\u{1b}[0m Name";
+    let out = sanitize_inline(evil);
+    assert_eq!(out.as_ref(), "Cafe[2J]52;c;aGVsbG8=[0m Name");
+    assert!(!out.contains('\u{1b}'));
+    assert!(!out.contains('\u{7}'));
+}
+
+#[test]
+fn sanitize_inline_strips_all_c0_del_c1() {
+    use crate::app::metadata::sanitize_inline;
+    let mut evil = String::from("A");
+    for c in 0u32..0x20 {
+        evil.push(char::from_u32(c).unwrap());
+    }
+    evil.push('\u{7f}');
+    for c in 0x80u32..0xa0 {
+        evil.push(char::from_u32(c).unwrap());
+    }
+    evil.push('B');
+    let out = sanitize_inline(&evil);
+    assert_eq!(out.as_ref(), "AB");
+}
+
+#[test]
+fn sanitize_inline_preserves_unicode() {
+    use crate::app::metadata::sanitize_inline;
+    let s = "Café —  ♪ 🎵 artist";
+    assert_eq!(sanitize_inline(s).as_ref(), s);
+}
+
+#[test]
+fn sanitize_track_strips_name_artist_album() {
+    use crate::app::metadata::sanitize_track;
+    use crate::spotify::TrackSummary;
+    let mut t = TrackSummary {
+        name: "song\u{1b}[1m".to_string(),
+        artist: "band\u{9b}evil".to_string(),
+        album: "alb\u{b}um".to_string(),
+        duration_ms: 1000,
+        uri: "u".to_string(),
+        cover_path: None,
+        added_at: None,
+    };
+    sanitize_track(&mut t);
+    assert_eq!(t.name, "song[1m");
+    assert_eq!(t.artist, "bandevil");
+    assert_eq!(t.album, "album");
+}
+
+#[test]
+fn sanitize_search_results_cleans_all_lists() {
+    use crate::app::metadata::sanitize_search_results;
+    use crate::spotify::*;
+    let mut r = FullSearchResults::empty();
+    r.tracks.push(TrackSummary {
+        name: "t\u{1b}".into(),
+        artist: "a".into(),
+        album: "b".into(),
+        duration_ms: 0,
+        uri: "u".into(),
+        cover_path: None,
+        added_at: None,
+    });
+    r.playlists.push(PlaylistSummary {
+        id: "i".into(),
+        name: "p\u{85}".into(),
+        uri: "u".into(),
+        total_tracks: 1,
+        art_url: None,
+    });
+    r.shows.push(ShowSummary {
+        id: "i".into(),
+        name: "s\nname".into(),
+        publisher: "pub\u{7}".into(),
+        total_episodes: 1,
+    });
+    sanitize_search_results(&mut r);
+    assert_eq!(r.tracks[0].name, "t");
+    assert_eq!(r.playlists[0].name, "p");
+    assert_eq!(r.shows[0].name, "sname");
+    assert_eq!(r.shows[0].publisher, "pub");
+}

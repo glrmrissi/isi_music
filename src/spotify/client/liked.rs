@@ -23,20 +23,15 @@ impl SpotifyClient {
             return Ok(cached);
         }
 
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let offset_str = offset.to_string();
         super::spotify_rate_limit().await;
-        let response = super::send_with_retry(
-            &token,
-            self.http
-                .get("https://api.spotify.com/v1/me/tracks")
-                .query(&[("limit", "50"), ("offset", &offset_str)]),
-        )
-        .await?;
+        let response = self
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/me/tracks")
+                    .query(&[("limit", "50"), ("offset", &offset_str)]),
+            )
+            .await?;
 
         let status = response.status();
         if !status.is_success() {
@@ -101,7 +96,7 @@ impl SpotifyClient {
             self.library_cache
                 .append_liked_tracks_batch(&tracks, &added_ats);
         }
-        Ok((tracks, total))
+        Ok((crate::app::metadata::sanitize_track_vec(tracks), total))
     }
 
     pub async fn fetch_liked_tracks_page(
@@ -128,7 +123,11 @@ impl SpotifyClient {
             .library_cache
             .get_liked_tracks_page(after, 50)
             .unwrap_or((api_tracks, total, None));
-        Ok((tracks, total, next_cursor))
+        Ok((
+            crate::app::metadata::sanitize_track_vec(tracks),
+            total,
+            next_cursor,
+        ))
     }
 
     pub async fn sync_liked_tracks(&self) -> Result<(Vec<TrackSummary>, u32)> {
@@ -139,19 +138,14 @@ impl SpotifyClient {
             return Ok((Vec::new(), 0));
         }
 
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         super::spotify_rate_limit().await;
-        let response = super::send_with_retry(
-            &token,
-            self.http
-                .get("https://api.spotify.com/v1/me/tracks")
-                .query(&[("limit", "50"), ("offset", "0")]),
-        )
-        .await?;
+        let response = self
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/me/tracks")
+                    .query(&[("limit", "50"), ("offset", "0")]),
+            )
+            .await?;
 
         let status = response.status();
         if !status.is_success() {
@@ -230,19 +224,15 @@ impl SpotifyClient {
             );
 
             for page in 1..total_pages {
-                let page_token = self
-                    .get_access_token()
-                    .await
-                    .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
                 let offset = page * 50;
                 super::spotify_rate_limit().await;
-                let resp = super::send_with_retry(
-                    &page_token,
-                    self.http
-                        .get("https://api.spotify.com/v1/me/tracks")
-                        .query(&[("limit", "50"), ("offset", &offset.to_string())]),
-                )
-                .await?;
+                let resp = self
+                    .send_with_retry(
+                        self.http
+                            .get("https://api.spotify.com/v1/me/tracks")
+                            .query(&[("limit", "50"), ("offset", &offset.to_string())]),
+                    )
+                    .await?;
 
                 if !resp.status().is_success() {
                     warn!("Failed to fetch liked tracks page {page}");
@@ -294,7 +284,7 @@ impl SpotifyClient {
         self.library_cache
             .reset_liked_tracks_cache(&all_tracks, &all_added_ats);
 
-        Ok((all_tracks, total))
+        Ok((crate::app::metadata::sanitize_track_vec(all_tracks), total))
     }
 
     pub async fn stream_liked_tracks(
@@ -309,19 +299,14 @@ impl SpotifyClient {
             return Ok(());
         }
 
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         super::spotify_rate_limit().await;
-        let response = super::send_with_retry(
-            &token,
-            self.http
-                .get("https://api.spotify.com/v1/me/tracks")
-                .query(&[("limit", "50"), ("offset", "0")]),
-        )
-        .await?;
+        let response = self
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/me/tracks")
+                    .query(&[("limit", "50"), ("offset", "0")]),
+            )
+            .await?;
 
         let status = response.status();
         if !status.is_success() {
@@ -405,18 +390,14 @@ impl SpotifyClient {
         let total_pages = total.div_ceil(50);
         for page in 1..total_pages {
             let offset = page * 50;
-            let page_token = match self.get_access_token().await {
-                Some(t) => t,
-                None => continue,
-            };
             super::spotify_rate_limit().await;
-            let resp = super::send_with_retry(
-                &page_token,
-                self.http
-                    .get("https://api.spotify.com/v1/me/tracks")
-                    .query(&[("limit", "50"), ("offset", &offset.to_string())]),
-            )
-            .await;
+            let resp = self
+                .send_with_retry(
+                    self.http
+                        .get("https://api.spotify.com/v1/me/tracks")
+                        .query(&[("limit", "50"), ("offset", &offset.to_string())]),
+                )
+                .await;
 
             let Ok(resp) = resp else {
                 continue;

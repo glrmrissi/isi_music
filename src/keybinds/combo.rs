@@ -28,15 +28,25 @@ pub(crate) struct KeyCombo {
 }
 
 pub(crate) fn parse_key_combo(s: &str) -> Option<KeyCombo> {
-    let parts: Vec<&str> = s.trim().split('+').collect();
+    let s = s.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let (mod_src, plus_key) = match s.strip_suffix('+') {
+        Some(prefix) => (prefix, true),
+        None => (s, false),
+    };
 
     let mut ctrl = false;
     let mut alt = false;
     let mut shift = false;
     let mut key_str = "";
 
-    for part in &parts {
+    for part in mod_src.split('+') {
         let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
         match &*p.to_lowercase() {
             "ctrl" | "control" => ctrl = true,
             "alt" => alt = true,
@@ -45,6 +55,17 @@ pub(crate) fn parse_key_combo(s: &str) -> Option<KeyCombo> {
         }
     }
 
+    if plus_key {
+        if key_str.is_empty() {
+            return Some(KeyCombo {
+                key: KeyId::Char('+'),
+                ctrl,
+                alt,
+                shift,
+            });
+        }
+        return None;
+    }
     if key_str.is_empty() {
         return None;
     }
@@ -81,10 +102,6 @@ pub(crate) fn parse_key_combo(s: &str) -> Option<KeyCombo> {
             if c.is_ascii_uppercase() {
                 shift = true;
             }
-            const SHIFTED_PUNCT: &str = "!@#$%^&*()_+{}|:\"<>?~";
-            if SHIFTED_PUNCT.contains(c) {
-                shift = true;
-            }
             KeyId::Char(c.to_ascii_lowercase())
         }
     };
@@ -119,7 +136,7 @@ pub(crate) fn key_combo_to_string(kc: &KeyCombo) -> String {
         KeyId::Space => "Space".into(),
         KeyId::Enter => "Enter".into(),
         KeyId::Tab => "Tab".into(),
-        KeyId::BackTab => "Shift+Tab".into(),
+        KeyId::BackTab => "backtab".into(),
         KeyId::Esc => "Esc".into(),
         KeyId::Backspace => "BS".into(),
         KeyId::Delete => "Del".into(),

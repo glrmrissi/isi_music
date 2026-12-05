@@ -291,3 +291,191 @@ fn rebuild_sort_indices_no_tracks() {
     s.rebuild_sort_indices();
     assert!(s.track_list.selected().is_none());
 }
+
+fn make_track(name: &str, artist: &str, album: &str) -> crate::spotify::TrackSummary {
+    crate::spotify::TrackSummary {
+        name: name.to_string(),
+        artist: artist.to_string(),
+        album: album.to_string(),
+        duration_ms: 1000,
+        uri: format!("spotify:track:{name}"),
+        cover_path: None,
+        added_at: None,
+    }
+}
+
+#[test]
+fn quick_filter_fuzzy_subsequence() {
+    let mut s = UiState::new();
+    s.active_content = ActiveContent::Tracks;
+    s.tracks = vec![
+        make_track("Desperado", "Eagles", "Desperado"),
+        make_track("Riptide", "Vance Joy", "Dream Your Life Away"),
+    ];
+    s.rebuild_sort_indices();
+    s.quick_search_query = "dsp".to_string();
+    s.apply_quick_filter();
+    assert_eq!(s.sorted_track_indices, vec![0]);
+    s.quick_search_query = "xyzq".to_string();
+    s.apply_quick_filter();
+    assert!(s.sorted_track_indices.is_empty());
+}
+
+#[test]
+fn apply_quick_filter_records_last_filter() {
+    let mut s = UiState::new();
+    s.active_content = ActiveContent::Tracks;
+    s.quick_search_query = "abc".to_string();
+    s.apply_quick_filter();
+    assert_eq!(s.last_filter, "abc");
+    s.quick_search_query.clear();
+    s.apply_quick_filter();
+    assert_eq!(s.last_filter, "abc");
+}
+
+#[test]
+fn push_search_history_dedups_and_caps() {
+    let mut s = UiState::new();
+    s.push_search_history("one");
+    s.push_search_history("two");
+    s.push_search_history("one");
+    assert_eq!(s.search_history.len(), 2);
+    assert_eq!(s.search_history.front().map(String::as_str), Some("one"));
+    for i in 0..25 {
+        s.push_search_history(&format!("q{i}"));
+    }
+    assert_eq!(s.search_history.len(), 20);
+    assert_eq!(s.search_history.front().map(String::as_str), Some("q24"));
+}
+
+#[test]
+fn history_nav_cycles_and_restores_stash() {
+    let mut s = UiState::new();
+    s.push_search_history("newer");
+    s.push_search_history("older");
+    s.search_query = "partial".to_string();
+    s.history_nav(true);
+    assert_eq!(s.search_query, "older");
+    s.history_nav(true);
+    assert_eq!(s.search_query, "newer");
+    s.history_nav(true);
+    assert_eq!(s.search_query, "newer");
+    s.history_nav(false);
+    assert_eq!(s.search_query, "older");
+    s.history_nav(false);
+    assert_eq!(s.search_query, "partial");
+    assert!(s.history_idx.is_none());
+}
+
+#[test]
+fn jump_filter_match_wraps_both_directions() {
+    let mut s = UiState::new();
+    s.active_content = ActiveContent::Tracks;
+    s.tracks = vec![
+        make_track("Match One", "A", "B"),
+        make_track("Other", "C", "D"),
+        make_track("Match Two", "E", "F"),
+    ];
+    s.rebuild_sort_indices();
+    s.last_filter = "mtc".to_string();
+    s.track_list.select(Some(0));
+    assert!(s.jump_filter_match(true));
+    assert_eq!(s.track_list.selected(), Some(2));
+    assert!(s.jump_filter_match(true));
+    assert_eq!(s.track_list.selected(), Some(0));
+    assert!(s.jump_filter_match(false));
+    assert_eq!(s.track_list.selected(), Some(2));
+}
+
+#[test]
+fn jump_filter_match_no_query_or_empty_list() {
+    let mut s = UiState::new();
+    s.active_content = ActiveContent::Tracks;
+    assert!(!s.jump_filter_match(true));
+    s.last_filter = "x".to_string();
+    assert!(!s.jump_filter_match(true));
+}
+
+#[test]
+fn quick_filter_ranks_best_match_first() {
+    let mut s = UiState::new();
+    s.active_content = ActiveContent::Tracks;
+    s.tracks = vec![
+        make_track("Last Order Various Events", "C", "D"),
+        make_track("Love Hurts", "A", "B"),
+    ];
+    s.rebuild_sort_indices();
+    s.quick_search_query = "love".to_string();
+    s.apply_quick_filter();
+    assert_eq!(s.sorted_track_indices, vec![1, 0]);
+}
+
+#[test]
+fn quick_filter_clear_restores_pre_filter_position() {
+    let mut s = UiState::new();
+    s.active_content = ActiveContent::Tracks;
+    s.tracks = vec![
+        make_track("Alpha", "A", "A"),
+        make_track("Beta", "B", "B"),
+        make_track("Desperado", "C", "C"),
+        make_track("Gamma", "D", "D"),
+    ];
+    s.rebuild_sort_indices();
+    s.track_list.select(Some(0));
+    s.quick_search_query = "dsp".to_string();
+    s.apply_quick_filter();
+    assert_eq!(s.sorted_track_indices, vec![2]);
+    assert_eq!(s.track_list.selected(), Some(0));
+    s.quick_search_query.clear();
+    s.apply_quick_filter();
+    assert_eq!(s.sorted_track_indices.len(), 4);
+    assert_eq!(s.track_list.selected(), Some(0));
+}
+
+#[test]
+fn quick_filter_cancel_restores_pre_filter_position() {
+    let mut s = UiState::new();
+    s.active_content = ActiveContent::Tracks;
+    s.tracks = vec![
+        make_track("Alpha", "A", "A"),
+        make_track("Beta", "B", "B"),
+        make_track("Desperado", "C", "C"),
+    ];
+    s.rebuild_sort_indices();
+    s.track_list.select(Some(0));
+    s.quick_search_query = "dsp".to_string();
+    s.apply_quick_filter();
+    s.cancel_quick_search();
+    assert_eq!(s.sorted_track_indices.len(), 3);
+    assert_eq!(s.track_list.selected(), Some(0));
+}
+
+#[test]
+fn quick_filter_keep_selection_stays_on_chosen_track() {
+    let mut s = UiState::new();
+    s.active_content = ActiveContent::Tracks;
+    s.tracks = vec![
+        make_track("Alpha", "A", "A"),
+        make_track("Beta", "B", "B"),
+        make_track("Desperado", "C", "C"),
+    ];
+    s.rebuild_sort_indices();
+    s.track_list.select(Some(0));
+    s.quick_search_query = "dsp".to_string();
+    s.apply_quick_filter();
+    s.clear_quick_filter_keep_selection();
+    assert_eq!(s.sorted_track_indices.len(), 3);
+    assert_eq!(s.track_list.selected(), Some(2));
+}
+
+#[test]
+fn cancel_search_restores_pre_search_focus() {
+    let mut s = UiState::new();
+    s.focus = Focus::Queue;
+    s.start_search();
+    s.focus = Focus::Search;
+    s.cancel_search();
+    assert_eq!(s.focus, Focus::Queue);
+    assert!(s.search_results.is_none());
+    assert!(!s.search_active);
+}

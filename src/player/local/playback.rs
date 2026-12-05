@@ -13,7 +13,36 @@ use crate::audio::mono::MonoSource;
 use crate::player::PlayerNotification;
 use crate::utils::lock::lock_or_recover;
 
+enum ProbeOutcome {
+    Ready(Box<LocalDecoder>),
+    Failed,
+    TimedOut,
+}
+
+const DECODER_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const PROBE_BLOCK_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn probe_decoder(path: PathBuf) -> ProbeOutcome {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let outcome = match LocalDecoder::open(&path) {
+            Some(d) => ProbeOutcome::Ready(Box::new(d)),
+            None => ProbeOutcome::Failed,
+        };
+        let _ = tx.send(outcome);
+    });
+    match rx.recv_timeout(DECODER_PROBE_TIMEOUT) {
+        Ok(o) => o,
+        Err(_) => ProbeOutcome::TimedOut,
+    }
+}
+
 impl LocalPlayer {
+    fn probe_blocked(&self) -> bool {
+        self.probe_blocked_until
+            .is_some_and(|t| t.elapsed() < PROBE_BLOCK_COOLDOWN)
+    }
+
     fn spawn_waveform_loader(&mut self, path: PathBuf) {
         *lock_or_recover(&self.waveform) = None;
         *lock_or_recover(&self.duration_measured) = None;
@@ -49,25 +78,36 @@ impl LocalPlayer {
     }
 
     pub(super) fn load_track_inner(&mut self, idx: usize, record_history: bool) -> bool {
+        if self.probe_blocked() {
+            return false;
+        }
         let Some(track) = self.queue.get(idx) else {
             return false;
         };
         let path = track.path.clone();
 
-        if !path.exists() {
-            return false;
-        }
+        let decoder = match probe_decoder(path.clone()) {
+            ProbeOutcome::Ready(d) => MonoSource::new(
+                EqSource::new(*d, Arc::clone(&self.eq_gains)),
+                Arc::clone(&self.mono_enabled),
+            ),
+            ProbeOutcome::TimedOut => {
+                warn!(
+                    "Decoder probe timed out for {}; skipping probes for {}s",
+                    path.display(),
+                    PROBE_BLOCK_COOLDOWN.as_secs()
+                );
+                self.probe_blocked_until = Some(Instant::now());
+                return false;
+            }
+            ProbeOutcome::Failed => {
+                warn!("Decoder probe failed for {}", path.display());
+                return false;
+            }
+        };
 
         self.sink.clear();
         self.sink.stop();
-
-        let decoder = match LocalDecoder::open(&path) {
-            Some(d) => MonoSource::new(
-                EqSource::new(d, Arc::clone(&self.eq_gains)),
-                Arc::clone(&self.mono_enabled),
-            ),
-            None => return false,
-        };
 
         if let Some(total) = decoder.total_duration()
             && let Some(track) = self.queue.get_mut(idx)
@@ -108,21 +148,32 @@ impl LocalPlayer {
     }
 
     pub(super) fn load_temp_track(&mut self, temp_idx: usize) -> bool {
+        if self.probe_blocked() {
+            return false;
+        }
         let Some(track) = self.temp_queue.get(temp_idx) else {
             return false;
         };
         let path = track.path.clone();
 
-        if !path.exists() {
-            return false;
-        }
-
-        let decoder = match LocalDecoder::open(&path) {
-            Some(d) => MonoSource::new(
-                EqSource::new(d, Arc::clone(&self.eq_gains)),
+        let decoder = match probe_decoder(path.clone()) {
+            ProbeOutcome::Ready(d) => MonoSource::new(
+                EqSource::new(*d, Arc::clone(&self.eq_gains)),
                 Arc::clone(&self.mono_enabled),
             ),
-            None => return false,
+            ProbeOutcome::TimedOut => {
+                warn!(
+                    "Decoder probe timed out for {}; skipping probes for {}s",
+                    path.display(),
+                    PROBE_BLOCK_COOLDOWN.as_secs()
+                );
+                self.probe_blocked_until = Some(Instant::now());
+                return false;
+            }
+            ProbeOutcome::Failed => {
+                warn!("Decoder probe failed for {}", path.display());
+                return false;
+            }
         };
 
         self.sink.clear();

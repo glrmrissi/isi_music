@@ -24,13 +24,19 @@ async fn dispatch_toggle_radio_toggles_on_and_off() {
     let mut app = App::new_for_test().await;
     assert!(!app.state.playback.radio_mode);
 
-    app.dispatch(Action::ToggleRadio).await;
+    app.dispatch(Action::ToggleRadio);
     assert!(app.state.playback.radio_mode);
-    assert_eq!(app.state.status_msg.as_deref(), Some("Radio mode on"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("Radio mode on")
+    );
 
-    app.dispatch(Action::ToggleRadio).await;
+    app.dispatch(Action::ToggleRadio);
     assert!(!app.state.playback.radio_mode);
-    assert_eq!(app.state.status_msg.as_deref(), Some("Radio mode off"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("Radio mode off")
+    );
 }
 
 #[tokio::test]
@@ -38,10 +44,10 @@ async fn dispatch_toggle_compact_toggles_mode() {
     let mut app = App::new_for_test().await;
     assert!(!app.state.compact_mode);
 
-    app.dispatch(Action::ToggleCompact).await;
+    app.dispatch(Action::ToggleCompact);
     assert!(app.state.compact_mode);
 
-    app.dispatch(Action::ToggleCompact).await;
+    app.dispatch(Action::ToggleCompact);
     assert!(!app.state.compact_mode);
 }
 
@@ -51,7 +57,7 @@ async fn dispatch_toggle_compact_when_in_library_focus_switches_to_tracks() {
     app.state.compact_mode = false;
     app.state.focus = Focus::Library;
 
-    app.dispatch(Action::ToggleCompact).await;
+    app.dispatch(Action::ToggleCompact);
     assert!(app.state.compact_mode);
     assert_eq!(app.state.focus, Focus::Tracks);
 }
@@ -62,7 +68,7 @@ async fn dispatch_toggle_compact_keeps_search_focus() {
     app.state.compact_mode = false;
     app.state.focus = Focus::Search;
 
-    app.dispatch(Action::ToggleCompact).await;
+    app.dispatch(Action::ToggleCompact);
     assert!(app.state.compact_mode);
     assert_eq!(app.state.focus, Focus::Search);
 }
@@ -73,7 +79,7 @@ async fn dispatch_toggle_fullscreen_no_title_is_noop() {
     app.state.playback.title.clear();
     app.state.fullscreen_player = false;
 
-    app.dispatch(Action::ToggleFullscreen).await;
+    app.dispatch(Action::ToggleFullscreen);
     assert!(!app.state.fullscreen_player);
 }
 
@@ -83,10 +89,10 @@ async fn dispatch_toggle_fullscreen_with_title_toggles() {
     app.state.playback.title = "Test Song".to_string();
     app.state.fullscreen_player = false;
 
-    app.dispatch(Action::ToggleFullscreen).await;
+    app.dispatch(Action::ToggleFullscreen);
     assert!(app.state.fullscreen_player);
 
-    app.dispatch(Action::ToggleFullscreen).await;
+    app.dispatch(Action::ToggleFullscreen);
     assert!(!app.state.fullscreen_player);
 }
 
@@ -95,9 +101,12 @@ async fn dispatch_toggle_visualizer_toggles() {
     let mut app = App::new_for_test().await;
     app.state.show_visualizer = false;
 
-    app.dispatch(Action::ToggleVisualizer).await;
+    app.dispatch(Action::ToggleVisualizer);
     assert!(app.state.show_visualizer);
-    assert_eq!(app.state.status_msg.as_deref(), Some("Visualizer enabled"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("Visualizer enabled")
+    );
     assert_eq!(
         app.settings_panel
             .as_ref()
@@ -105,9 +114,12 @@ async fn dispatch_toggle_visualizer_toggles() {
         Some(true)
     );
 
-    app.dispatch(Action::ToggleVisualizer).await;
+    app.dispatch(Action::ToggleVisualizer);
     assert!(!app.state.show_visualizer);
-    assert_eq!(app.state.status_msg.as_deref(), Some("Visualizer disabled"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("Visualizer disabled")
+    );
     assert_eq!(
         app.settings_panel
             .as_ref()
@@ -121,9 +133,12 @@ async fn dispatch_toggle_lyrics_toggles_and_sets_status() {
     let mut app = App::new_for_test().await;
     app.state.show_lyrics = false;
 
-    app.dispatch(Action::ToggleLyrics).await;
+    app.dispatch(Action::ToggleLyrics);
     assert!(app.state.show_lyrics);
-    assert_eq!(app.state.status_msg.as_deref(), Some("Lyrics panel on"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("Lyrics panel on")
+    );
     assert_eq!(
         app.settings_panel
             .as_ref()
@@ -138,9 +153,12 @@ async fn dispatch_toggle_lyrics_toggles_and_sets_status() {
         Some(true)
     );
 
-    app.dispatch(Action::ToggleLyrics).await;
+    app.dispatch(Action::ToggleLyrics);
     assert!(!app.state.show_lyrics);
-    assert_eq!(app.state.status_msg.as_deref(), Some("Lyrics panel off"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("Lyrics panel off")
+    );
     assert_eq!(
         app.settings_panel
             .as_ref()
@@ -178,11 +196,13 @@ async fn settings_lyrics_display_toggle_persists() {
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
 
     assert!(app.state.show_lyrics);
-    assert_eq!(app.state.status_msg.as_deref(), Some("Lyrics panel on"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("Lyrics panel on")
+    );
     assert_eq!(
         app.settings_panel
             .as_ref()
@@ -224,11 +244,13 @@ async fn settings_mono_audio_toggle_persists_and_reaches_player() {
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
 
     assert!(app.state.mono_audio);
-    assert_eq!(app.state.status_msg.as_deref(), Some("Mono audio enabled"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("Mono audio enabled")
+    );
     assert!(mono_flag.load(Ordering::Relaxed));
     assert_eq!(
         app.settings_panel.as_ref().map(|p| p.config.audio.mono),
@@ -261,7 +283,6 @@ async fn settings_equalizer_adjusts_band_and_reaches_player() {
         crossterm::event::KeyCode::Right,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
 
     assert_eq!(app.state.eq_gains[0], 1);
@@ -280,7 +301,6 @@ async fn settings_equalizer_adjusts_band_and_reaches_player() {
         crossterm::event::KeyCode::Left,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
 
     assert_eq!(app.state.eq_gains[0], 0);
@@ -301,11 +321,13 @@ async fn settings_equalizer_preset_cycles_and_reset_restores_flat() {
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
 
     assert_eq!(app.state.eq_gains, crate::audio::eq::EQ_PRESETS[1].1);
-    assert_eq!(app.state.status_msg.as_deref(), Some("EQ: Bass Booster"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("EQ: Bass Booster")
+    );
 
     {
         let panel = app.settings_panel.as_mut().unwrap();
@@ -315,11 +337,13 @@ async fn settings_equalizer_preset_cycles_and_reset_restores_flat() {
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
 
     assert_eq!(app.state.eq_gains, [0; crate::audio::eq::EQ_BANDS]);
-    assert_eq!(app.state.status_msg.as_deref(), Some("EQ: Flat"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("EQ: Flat")
+    );
 }
 
 #[tokio::test]
@@ -336,7 +360,6 @@ async fn settings_equalizer_preset_row_arrows_cycle_presets() {
         crossterm::event::KeyCode::Right,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
     assert_eq!(app.state.eq_gains, crate::audio::eq::EQ_PRESETS[1].1);
 
@@ -344,7 +367,6 @@ async fn settings_equalizer_preset_row_arrows_cycle_presets() {
         crossterm::event::KeyCode::Left,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
     assert_eq!(app.state.eq_gains, [0; crate::audio::eq::EQ_BANDS]);
 
@@ -352,7 +374,6 @@ async fn settings_equalizer_preset_row_arrows_cycle_presets() {
         crossterm::event::KeyCode::Left,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
     assert_eq!(
         app.state.eq_gains,
@@ -376,7 +397,6 @@ async fn settings_equalizer_reset_row_arrows_are_noop() {
         crossterm::event::KeyCode::Left,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
 
     assert_eq!(app.state.eq_gains, [3; crate::audio::eq::EQ_BANDS]);
@@ -405,11 +425,13 @@ async fn settings_ascii_art_toggle_flips_state() {
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
 
     assert!(app.state.show_ascii_art);
-    assert_eq!(app.state.status_msg.as_deref(), Some("ASCII art enabled"));
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("ASCII art enabled")
+    );
 }
 
 #[tokio::test]
@@ -434,12 +456,11 @@ async fn settings_transparent_background_toggle_flips_ui_theme() {
         crossterm::event::KeyCode::Enter,
         crossterm::event::KeyModifiers::NONE,
     )
-    .await
     .expect("handle_key");
 
     assert!(app.ui.theme_snapshot().transparent_background);
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some("Transparent background enabled")
     );
 }
@@ -474,10 +495,10 @@ async fn dispatch_toggle_lyrics_warns_when_fetching_disabled() {
     app.state.show_lyrics = false;
     app.enable_lyrics = false;
 
-    app.dispatch(Action::ToggleLyrics).await;
+    app.dispatch(Action::ToggleLyrics);
     assert!(app.state.show_lyrics);
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some("Lyrics panel on (fetching disabled in Settings)")
     );
 }
@@ -487,7 +508,7 @@ async fn dispatch_quit_sets_flag() {
     let mut app = App::new_for_test().await;
     assert!(!app.should_quit);
 
-    app.dispatch(Action::Quit).await;
+    app.dispatch(Action::Quit);
     assert!(app.should_quit);
 }
 
@@ -496,7 +517,7 @@ async fn dispatch_search_starts_search() {
     let mut app = App::new_for_test().await;
     app.state.search_active = false;
 
-    app.dispatch(Action::Search).await;
+    app.dispatch(Action::Search);
     assert!(app.state.search_active);
 }
 
@@ -505,7 +526,7 @@ async fn dispatch_back_exits_fullscreen() {
     let mut app = App::new_for_test().await;
     app.state.fullscreen_player = true;
 
-    app.dispatch(Action::Back).await;
+    app.dispatch(Action::Back);
     assert!(!app.state.fullscreen_player);
 }
 
@@ -517,22 +538,22 @@ async fn dispatch_back_clears_search_results() {
         crate::spotify::FullSearchResults::empty(),
     ));
 
-    app.dispatch(Action::Back).await;
+    app.dispatch(Action::Back);
     assert!(app.state.search_results.is_none());
 }
 
 #[tokio::test]
 async fn dispatch_toggle_debug_does_not_panic() {
     let mut app = App::new_for_test().await;
-    app.dispatch(Action::ToggleDebug).await;
-    app.dispatch(Action::ToggleDebug).await;
+    app.dispatch(Action::ToggleDebug);
+    app.dispatch(Action::ToggleDebug);
 }
 
 #[tokio::test]
 async fn dispatch_sort_tracks_no_crash() {
     let mut app = App::new_for_test().await;
     app.state.active_content = crate::ui::ActiveContent::Tracks;
-    app.dispatch(Action::SortTracks).await;
+    app.dispatch(Action::SortTracks);
 }
 
 #[tokio::test]
@@ -540,10 +561,10 @@ async fn dispatch_options_panel_toggles() {
     let mut app = App::new_for_test().await;
     let was_visible = app.settings_panel.as_ref().unwrap().visible;
 
-    app.dispatch(Action::OptionsPanel).await;
+    app.dispatch(Action::OptionsPanel);
     assert_ne!(app.settings_panel.as_ref().unwrap().visible, was_visible);
 
-    app.dispatch(Action::OptionsPanel).await;
+    app.dispatch(Action::OptionsPanel);
     assert_eq!(app.settings_panel.as_ref().unwrap().visible, was_visible);
 }
 
@@ -565,10 +586,10 @@ async fn dispatch_scroll_unsynced_lyrics() {
         ],
     });
 
-    app.dispatch(Action::ScrollDown).await;
+    app.dispatch(Action::ScrollDown);
     assert_eq!(app.state.playback.lyrics_scroll, 4);
 
-    app.dispatch(Action::ScrollUp).await;
+    app.dispatch(Action::ScrollUp);
     assert_eq!(app.state.playback.lyrics_scroll, 0);
 }
 
@@ -590,7 +611,7 @@ async fn dispatch_scroll_synced_lyrics_is_noop() {
         ],
     });
 
-    app.dispatch(Action::ScrollDown).await;
+    app.dispatch(Action::ScrollDown);
     assert_eq!(app.state.playback.lyrics_scroll, 0);
 }
 
@@ -606,7 +627,7 @@ async fn dispatch_play_pause_pauses_playing_track() {
     app.player_mgr.player = Some(mock);
     app.state.playback.is_playing = true;
 
-    app.dispatch(Action::PlayPause).await;
+    app.dispatch(Action::PlayPause);
 
     assert!(!app.state.playback.is_playing);
     assert!(!app.player_mgr.player.as_ref().unwrap().is_playing());
@@ -619,7 +640,7 @@ async fn dispatch_play_pause_resumes_paused_track() {
     app.player_mgr.player = Some(mock);
     app.state.playback.is_playing = false;
 
-    app.dispatch(Action::PlayPause).await;
+    app.dispatch(Action::PlayPause);
 
     assert!(app.state.playback.is_playing);
     assert!(app.player_mgr.player.as_ref().unwrap().is_playing());
@@ -632,7 +653,7 @@ async fn dispatch_next_track_calls_player_next() {
     let mock = Box::new(MockPlayer::new(Arc::clone(&next_flag), Arc::default()));
     app.player_mgr.player = Some(mock);
 
-    app.dispatch(Action::NextTrack).await;
+    app.dispatch(Action::NextTrack);
 
     assert!(next_flag.load(Ordering::Relaxed));
 }
@@ -644,7 +665,7 @@ async fn dispatch_prev_track_calls_player_prev() {
     let mock = Box::new(MockPlayer::new(Arc::default(), Arc::clone(&prev_flag)));
     app.player_mgr.player = Some(mock);
 
-    app.dispatch(Action::PrevTrack).await;
+    app.dispatch(Action::PrevTrack);
 
     assert!(prev_flag.load(Ordering::Relaxed));
 }
@@ -654,7 +675,7 @@ async fn dispatch_next_track_without_player_does_not_panic() {
     let mut app = App::new_for_test().await;
     app.player_mgr.player = None;
 
-    app.dispatch(Action::NextTrack).await;
+    app.dispatch(Action::NextTrack);
 }
 
 #[tokio::test]
@@ -665,7 +686,7 @@ async fn dispatch_volume_up_increases_volume() {
     app.player_mgr.player = Some(mock);
     app.state.playback.volume = 40;
 
-    app.dispatch(Action::VolumeUp).await;
+    app.dispatch(Action::VolumeUp);
 
     assert_eq!(app.state.playback.volume, 50);
 }
@@ -678,7 +699,7 @@ async fn dispatch_volume_down_decreases_volume() {
     app.player_mgr.player = Some(mock);
     app.state.playback.volume = 40;
 
-    app.dispatch(Action::VolumeDown).await;
+    app.dispatch(Action::VolumeDown);
 
     assert_eq!(app.state.playback.volume, 30);
 }
@@ -688,7 +709,7 @@ async fn dispatch_volume_no_player_does_not_panic() {
     let mut app = App::new_for_test().await;
     app.player_mgr.player = None;
 
-    app.dispatch(Action::VolumeUp).await;
+    app.dispatch(Action::VolumeUp);
 }
 
 #[tokio::test]
@@ -699,7 +720,7 @@ async fn dispatch_toggle_shuffle_toggles() {
     app.player_mgr.player = Some(mock);
     app.state.playback.shuffle = false;
 
-    app.dispatch(Action::ToggleShuffle).await;
+    app.dispatch(Action::ToggleShuffle);
 
     assert!(app.state.playback.shuffle);
 }
@@ -711,13 +732,13 @@ async fn dispatch_cycle_repeat_cycles_through_modes() {
     mock.repeat = RepeatMode::Off;
     app.player_mgr.player = Some(mock);
 
-    app.dispatch(Action::CycleRepeat).await;
+    app.dispatch(Action::CycleRepeat);
     assert_eq!(app.state.playback.repeat, RepeatState::Context);
 
-    app.dispatch(Action::CycleRepeat).await;
+    app.dispatch(Action::CycleRepeat);
     assert_eq!(app.state.playback.repeat, RepeatState::Track);
 
-    app.dispatch(Action::CycleRepeat).await;
+    app.dispatch(Action::CycleRepeat);
     assert_eq!(app.state.playback.repeat, RepeatState::Off);
 }
 
@@ -739,7 +760,7 @@ async fn dispatch_add_to_queue_appends_to_player_queue() {
     app.state.track_list.select(Some(0));
     app.state.sorted_track_indices = vec![0];
 
-    app.dispatch(Action::AddToQueue).await;
+    app.dispatch(Action::AddToQueue);
 
     let player = app.player_mgr.player.as_ref().unwrap();
     assert_eq!(player.user_queue().len(), 1);
@@ -763,7 +784,7 @@ async fn dispatch_remove_from_queue_removes_item() {
     app.state.queue_list.select(Some(0));
     app.sync_queue_display();
 
-    app.dispatch(Action::RemoveFromQueue).await;
+    app.dispatch(Action::RemoveFromQueue);
 
     let player = app.player_mgr.player.as_ref().unwrap();
     assert!(player.user_queue().is_empty());
@@ -775,19 +796,21 @@ async fn dispatch_play_pause_without_player_does_not_panic() {
     app.player_mgr.player = None;
     app.state.playback.is_playing = false;
 
-    app.dispatch(Action::PlayPause).await;
+    app.dispatch(Action::PlayPause);
 }
 
 #[tokio::test]
 async fn dispatch_seek_forward_and_backward() {
     let mut app = App::new_for_test().await;
+    let mock = Box::new(MockPlayer::new(Arc::default(), Arc::default()));
+    app.player_mgr.player = Some(mock);
     app.state.playback.duration_ms = 100_000;
     app.state.playback.progress_ms = 20_000;
 
-    app.dispatch(Action::SeekForward).await;
+    app.dispatch(Action::SeekForward);
     assert_eq!(app.state.playback.progress_ms, 25_000);
 
-    app.dispatch(Action::SeekBackward).await;
+    app.dispatch(Action::SeekBackward);
     assert_eq!(app.state.playback.progress_ms, 20_000);
 }
 
@@ -804,7 +827,7 @@ async fn liked_songs_claims_context_when_reentered_from_artist() {
     app.state.active_playlist_id = Some("artist:abc".to_string());
     app.state.active_playlist_uri = Some("spotify:artist:abc".to_string());
 
-    app.handle_library_item(0).await;
+    app.handle_library_item(0);
 
     assert_eq!(
         app.state.active_playlist_id.as_deref(),
@@ -834,9 +857,11 @@ async fn spotify_search_submit_clears_stale_playlist_context() {
     for c in "metallica".chars() {
         app.state.search_push(c);
     }
-    app.handle_search_key(crossterm::event::KeyCode::Enter)
-        .await
-        .expect("search submit");
+    app.handle_search_key(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    )
+    .expect("search submit");
 
     assert!(
         app.state.active_playlist_id.is_none(),
@@ -881,7 +906,7 @@ async fn library_item_podcasts_streams_saved_shows() {
     app.spotify_enabled = true;
     app.state.spotify_enabled = true;
 
-    app.handle_library_item(3).await;
+    app.handle_library_item(3);
 
     assert!(
         app.fetcher.stream_rx.is_some(),
@@ -889,7 +914,7 @@ async fn library_item_podcasts_streams_saved_shows() {
     );
     assert!(app.state.loading);
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some("Loading saved shows…")
     );
     assert!(app.state.active_playlist_id.is_none());
@@ -992,7 +1017,7 @@ async fn enter_on_episode_track_queues_all_tracks() {
     app.state.sorted_track_indices = vec![0, 1, 2];
     app.state.track_list.select(Some(1));
 
-    app.dispatch(Action::Enter).await;
+    app.dispatch(Action::Enter);
 
     let player = app.player_mgr.player.as_ref().unwrap();
     let (queue, idx) = player.snapshot_queue();
@@ -1018,7 +1043,7 @@ async fn library_item_your_episodes_streams_saved_episodes() {
     app.spotify_enabled = true;
     app.state.spotify_enabled = true;
 
-    app.handle_library_item(4).await;
+    app.handle_library_item(4);
 
     assert!(
         app.fetcher.stream_rx.is_some(),
@@ -1026,7 +1051,7 @@ async fn library_item_your_episodes_streams_saved_episodes() {
     );
     assert!(app.state.loading);
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some("Loading saved episodes…")
     );
     assert_eq!(
@@ -1230,7 +1255,7 @@ async fn maybe_load_more_podcasts_does_not_fetch_when_all_loaded() {
     app.state.search_results = Some(sr);
     app.state.focus = Focus::Search;
 
-    app.maybe_load_more().await;
+    app.maybe_load_more();
 
     assert!(
         app.fetcher.stream_rx.is_none(),
@@ -1263,7 +1288,7 @@ async fn maybe_load_more_podcasts_fetches_when_items_remain() {
     app.state.search_results = Some(sr);
     app.state.focus = Focus::Search;
 
-    app.maybe_load_more().await;
+    app.maybe_load_more();
 
     assert!(
         app.fetcher.stream_rx.is_some(),
@@ -1349,7 +1374,7 @@ async fn resource_regression_remote_play_error_translates_no_active_device() {
     let e = anyhow::anyhow!("API error: 404 no_active_device");
     assert!(!app.report_remote_play_error(&e, None));
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some(
             "No active Spotify device — streaming player unavailable or start Spotify on a device"
         )
@@ -1362,7 +1387,7 @@ async fn resource_regression_remote_play_error_flags_401_for_reconnect() {
     let e = anyhow::anyhow!("SPOTIFY_UNAUTHORIZED");
     assert!(app.report_remote_play_error(&e, None));
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some("Authorization expired, reconnecting...")
     );
 }
@@ -1373,7 +1398,7 @@ async fn resource_regression_remote_play_error_shows_generic_message() {
     let e = anyhow::anyhow!("some other failure");
     assert!(!app.report_remote_play_error(&e, None));
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some("Error: some other failure")
     );
 }
@@ -1382,12 +1407,12 @@ async fn resource_regression_remote_play_error_shows_generic_message() {
 async fn resource_regression_remote_play_error_preserves_player_creation_failure() {
     let mut app = App::new_for_test().await;
     let player_error = "Failed to create Spotify player: session connect failed";
-    app.state.status_msg = Some(player_error.to_string());
+    app.state.status_msg = Some(crate::ui::StatusMsg::error(player_error.to_string()));
     let e = anyhow::anyhow!("API error: 404 no_active_device");
 
     assert!(!app.report_remote_play_error(&e, Some(player_error)));
     assert_eq!(
-        app.state.status_msg.as_deref(),
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
         Some(
             "Failed to create Spotify player: session connect failed; Spotify Connect has no active device"
         )
@@ -1418,4 +1443,110 @@ fn resource_regression_cancel_all_pending_drops_local_scan_receiver() {
     assert!(guard.is_cancelled());
     assert!(fetcher.local_scan_rx.is_none());
     assert!(tx.send(Vec::new()).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Command palette, help overlay and OSD
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn command_prompt_opens_palette_with_hints() {
+    let mut app = App::new_for_test().await;
+    assert!(!app.state.command_mode);
+
+    app.dispatch(Action::CommandPrompt);
+
+    assert!(app.state.command_mode);
+    assert_eq!(app.state.palette_selected, 0);
+    assert_eq!(
+        app.state.palette_hints.len(),
+        crate::ui::palette::entries().len()
+    );
+}
+
+#[tokio::test]
+async fn palette_enter_executes_selected_action() {
+    let mut app = App::new_for_test().await;
+    let mut mock = Box::new(MockPlayer::new(Arc::default(), Arc::default()));
+    mock.shuffle = false;
+    app.player_mgr.player = Some(mock);
+    app.state.playback.shuffle = false;
+    app.dispatch(Action::CommandPrompt);
+
+    for c in "shuffle".chars() {
+        app.handle_command_mode_key(
+            crossterm::event::KeyCode::Char(c),
+            crossterm::event::KeyModifiers::NONE,
+        );
+    }
+    app.handle_command_mode_key(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    );
+
+    assert!(!app.state.command_mode);
+    assert!(app.state.command_buffer.is_empty());
+    assert!(app.state.playback.shuffle);
+}
+
+#[tokio::test]
+async fn palette_prefix_entry_prefills_buffer() {
+    let mut app = App::new_for_test().await;
+    app.dispatch(Action::CommandPrompt);
+
+    for c in "create playlist".chars() {
+        app.handle_command_mode_key(
+            crossterm::event::KeyCode::Char(c),
+            crossterm::event::KeyModifiers::NONE,
+        );
+    }
+    app.handle_command_mode_key(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    );
+
+    assert!(app.state.command_mode);
+    assert_eq!(app.state.command_buffer, "newplaylist ");
+}
+
+#[tokio::test]
+async fn palette_escape_cancels() {
+    let mut app = App::new_for_test().await;
+    app.dispatch(Action::CommandPrompt);
+    app.handle_command_mode_key(
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    );
+
+    assert!(!app.state.command_mode);
+    assert!(app.state.command_buffer.is_empty());
+}
+
+#[tokio::test]
+async fn help_action_toggles_overlay() {
+    let mut app = App::new_for_test().await;
+    assert!(!app.state.help_open);
+
+    app.dispatch(Action::Help);
+    assert!(app.state.help_open);
+    assert!(!app.state.help_lines.is_empty());
+
+    app.dispatch(Action::Help);
+    assert!(!app.state.help_open);
+}
+
+#[tokio::test]
+async fn volume_up_sets_osd() {
+    let mut app = App::new_for_test().await;
+    let mock = MockPlayer::new(
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    app.player_mgr.player = Some(Box::new(mock));
+
+    app.dispatch(Action::VolumeUp);
+
+    let osd = app.state.osd.as_ref().expect("osd should be set");
+    assert!(osd.text.starts_with("Volume"));
+    assert!(!osd.is_expired());
 }

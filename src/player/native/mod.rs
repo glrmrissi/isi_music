@@ -1,5 +1,5 @@
 mod control;
-mod mercury;
+pub mod mercury;
 mod queue;
 mod trait_impl;
 
@@ -50,6 +50,7 @@ pub struct NativePlayer {
     pub(super) audio_output_loss: Arc<AudioOutputLoss>,
     pub(super) audio_output_lost: bool,
     pub(super) play_history: VecDeque<usize>,
+    pub(super) preloaded_index: Option<usize>,
 }
 
 impl NativePlayer {
@@ -258,6 +259,7 @@ impl NativePlayer {
             audio_output_loss,
             audio_output_lost: false,
             play_history: VecDeque::new(),
+            preloaded_index: None,
         };
         instance.apply_volume();
         Ok(instance)

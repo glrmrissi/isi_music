@@ -2,6 +2,7 @@ pub mod cache;
 pub mod debug_overlay;
 pub mod discord;
 pub mod doctor;
+pub mod fuzzy;
 pub mod ipc;
 pub mod lastfm;
 pub mod lock;

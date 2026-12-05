@@ -97,10 +97,12 @@ impl LocalFileTree {
     }
 
     pub fn all_tracks_flat(&self) -> Vec<TrackSummary> {
-        self.all_nodes
-            .iter()
-            .filter_map(|n| n.track().cloned())
-            .collect()
+        crate::app::metadata::sanitize_track_vec(
+            self.all_nodes
+                .iter()
+                .filter_map(|n| n.track().cloned())
+                .collect(),
+        )
     }
 
     pub fn tracks_under_folder(&self, visible_idx: usize) -> Vec<TrackSummary> {
@@ -108,11 +110,13 @@ impl LocalFileTree {
             return vec![];
         };
         let folder_depth = self.all_nodes[node_idx].depth();
-        self.all_nodes[node_idx + 1..]
-            .iter()
-            .take_while(|n| n.depth() > folder_depth)
-            .filter_map(|n| n.track().cloned())
-            .collect()
+        crate::app::metadata::sanitize_track_vec(
+            self.all_nodes[node_idx + 1..]
+                .iter()
+                .take_while(|n| n.depth() > folder_depth)
+                .filter_map(|n| n.track().cloned())
+                .collect(),
+        )
     }
 }
 

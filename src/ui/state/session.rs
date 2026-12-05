@@ -37,24 +37,7 @@ impl UiState {
     }
 
     pub fn restore_session(&mut self, session: &crate::config::SessionState) {
-        if let Some(ref focus) = session.focus {
-            self.focus = match focus.as_str() {
-                "library" => Focus::Library,
-                "playlists" => Focus::Playlists,
-                "tracks" => Focus::Tracks,
-                "search" => {
-                    if self.search_results.is_some() {
-                        Focus::Search
-                    } else {
-                        Focus::Library
-                    }
-                }
-                "queue" => Focus::Queue,
-                _ => Focus::Library,
-            };
-        } else {
-            self.focus = Focus::Library;
-        }
+        self.focus = Focus::Library;
         if let Some(ref content) = session.active_content {
             match content.as_str() {
                 "tracks" => self.active_content = ActiveContent::Tracks,
@@ -71,6 +54,9 @@ impl UiState {
         }
         if let Some(sel) = session.library_selected {
             self.library_list.select(Some(sel));
+        }
+        if let Some(ref history) = session.search_history {
+            self.search_history = history.iter().cloned().collect();
         }
     }
 

@@ -2,7 +2,7 @@
 name = "isi-music"
 version = "2.2.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 authors = ["Guilherme Rissi <guilhermerissi04112006@gmail.com>"]
 license = "MIT"
 description = "Terminal audio player for Spotify streaming and local file playback"
@@ -53,7 +53,7 @@ opusmeta = "3"
 dotenvy = "0.15"
 
 # SQLite library/search cache
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 # URL parsing (OAuth callback)
 url = "2"
@@ -137,11 +137,12 @@ console   = "0.15"
 # Filesystem watcher (theme/keybinds hot-reload)
 notify = "7"
 sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
+fuzzy-matcher = "0.3.7"
 
 # Global media hotkeys + native toasts + SMTC (Windows)
 [target.'cfg(windows)'.dependencies]
 global-hotkey = "0.6.4"
-windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_Foundation"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_ToolHelp", "Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Pipes"] }
 windows = { version = "0.61", features = ["Media", "Media_Playback", "Storage_Streams", "Foundation", "Win32_System_Com", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]

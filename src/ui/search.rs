@@ -41,27 +41,30 @@ pub struct SearchResults {
 
 impl SearchResults {
     pub fn new(query: String, r: FullSearchResults) -> Self {
-        let mut tl = ListState::default();
-        if !r.tracks.is_empty() {
-            tl.select(Some(0));
-        }
+        let init = |empty: bool| {
+            let mut l = ListState::default();
+            if !empty {
+                l.select(Some(0));
+            }
+            l
+        };
         let podcasts_api_offset = r.shows.len().max(r.episodes.len()) as u32;
         Self {
             tracks_api_offset: r.tracks.len() as u32,
             artists_api_offset: r.artists.len() as u32,
             albums_api_offset: r.albums.len() as u32,
             playlists_api_offset: r.playlists.len() as u32,
+            track_list: init(r.tracks.is_empty()),
+            artist_list: init(r.artists.is_empty()),
+            album_list: init(r.albums.is_empty()),
+            playlist_list: init(r.playlists.is_empty()),
+            podcast_list: init(r.shows.is_empty() && r.episodes.is_empty()),
             tracks: r.tracks,
             artists: r.artists,
             albums: r.albums,
             playlists: r.playlists,
             shows: r.shows,
             episodes: r.episodes,
-            track_list: tl,
-            artist_list: ListState::default(),
-            album_list: ListState::default(),
-            playlist_list: ListState::default(),
-            podcast_list: ListState::default(),
             panel: SearchPanel::Tracks,
             query,
             tracks_total: r.tracks_total,
@@ -127,6 +130,7 @@ impl SearchResults {
             return;
         }
         self.panel = self.panel.next();
+        self.ensure_selection();
     }
 
     pub fn prev_panel(&mut self) {
@@ -134,6 +138,13 @@ impl SearchResults {
             return;
         }
         self.panel = self.panel.prev();
+        self.ensure_selection();
+    }
+
+    fn ensure_selection(&mut self) {
+        if self.current_len() > 0 && self.current_list_mut().selected().is_none() {
+            self.current_list_mut().select(Some(0));
+        }
     }
 
     pub fn selected_track_uri(&self) -> Option<&str> {

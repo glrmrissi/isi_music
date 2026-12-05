@@ -61,20 +61,16 @@ impl SpotifyClient {
         let mut all = Vec::with_capacity(50);
         let mut offset = 0u32;
         loop {
-            let token = self
-                .get_access_token()
-                .await
-                .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
             let offset_str = offset.to_string();
             super::spotify_rate_limit().await;
             info!("fetch_playlists: requesting offset={}", offset);
-            let response = super::send_with_retry(
-                &token,
-                self.http
-                    .get("https://api.spotify.com/v1/me/playlists")
-                    .query(&[("limit", "50"), ("offset", &offset_str)]),
-            )
-            .await?;
+            let response = self
+                .send_with_retry(
+                    self.http
+                        .get("https://api.spotify.com/v1/me/playlists")
+                        .query(&[("limit", "50"), ("offset", &offset_str)]),
+                )
+                .await?;
 
             let status = response.status();
             if !status.is_success() {
@@ -136,6 +132,7 @@ impl SpotifyClient {
             offset += fetched;
         }
         info!("fetch_playlists: completed, total playlists={}", all.len());
+        crate::app::metadata::sanitize_playlists(&mut all);
         Ok(all)
     }
 
@@ -155,19 +152,15 @@ impl SpotifyClient {
         let mut is_first_page = true;
 
         loop {
-            let token = self
-                .get_access_token()
-                .await
-                .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
             let offset_str = offset.to_string();
             super::spotify_rate_limit().await;
-            let response = super::send_with_retry(
-                &token,
-                self.http
-                    .get("https://api.spotify.com/v1/me/playlists")
-                    .query(&[("limit", "50"), ("offset", &offset_str)]),
-            )
-            .await?;
+            let response = self
+                .send_with_retry(
+                    self.http
+                        .get("https://api.spotify.com/v1/me/playlists")
+                        .query(&[("limit", "50"), ("offset", &offset_str)]),
+                )
+                .await?;
 
             let status = response.status();
             if !status.is_success() {
@@ -311,35 +304,30 @@ impl SpotifyClient {
             let page_items = cached.1.saturating_sub(offset).min(50);
             return Ok((cached.0, cached.1, page_items));
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let offset_str = offset.to_string();
         let limit_str = "50";
 
         let tracks_url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/tracks");
         info!("Fetching playlist tracks for {playlist_id} (offset={offset})");
         super::spotify_rate_limit().await;
-        let mut response = super::send_with_retry(
-            &token,
-            self.http
-                .get(&tracks_url)
-                .query(&[("limit", limit_str), ("offset", &offset_str)]),
-        )
-        .await?;
+        let mut response = self
+            .send_with_retry(
+                self.http
+                    .get(&tracks_url)
+                    .query(&[("limit", limit_str), ("offset", &offset_str)]),
+            )
+            .await?;
 
         if !response.status().is_success() {
             let items_url = format!("https://api.spotify.com/v1/playlists/{playlist_id}/items");
             super::spotify_rate_limit().await;
-            if let Ok(items_resp) = super::send_with_retry(
-                &token,
-                self.http
-                    .get(&items_url)
-                    .query(&[("limit", limit_str), ("offset", &offset_str)]),
-            )
-            .await
+            if let Ok(items_resp) = self
+                .send_with_retry(
+                    self.http
+                        .get(&items_url)
+                        .query(&[("limit", limit_str), ("offset", &offset_str)]),
+                )
+                .await
                 && items_resp.status().is_success()
             {
                 response = items_resp;
@@ -366,7 +354,7 @@ impl SpotifyClient {
                 info!("Got 403, trying main playlist endpoint for {playlist_id}");
                 super::spotify_rate_limit().await;
                 let main_url = format!("https://api.spotify.com/v1/playlists/{playlist_id}");
-                let main_resp = self.http.get(&main_url).bearer_auth(&token).send().await?;
+                let main_resp = self.send_with_retry(self.http.get(&main_url)).await?;
                 let main_status = main_resp.status();
                 info!("Main playlist endpoint returned status={main_status} for {playlist_id}");
                 if main_status.is_success() {
@@ -399,10 +387,6 @@ impl SpotifyClient {
                 return Err(anyhow::anyhow!("SPOTIFY_PLAYLIST_NOT_ACCESSIBLE"));
             }
 
-            if status.as_u16() == 403 {
-                warn!("Got 403 Forbidden. Body: {body}");
-                return Err(anyhow::anyhow!("SPOTIFY_FORBIDDEN: {body}"));
-            }
             return Err(anyhow::anyhow!(
                 "Spotify API error: status {} body: {}",
                 status,
@@ -430,7 +414,11 @@ impl SpotifyClient {
         );
 
         self.library_cache.save_tracks(&key, &tracks, total);
-        Ok((tracks, total, page_items))
+        Ok((
+            crate::app::metadata::sanitize_track_vec(tracks),
+            total,
+            page_items,
+        ))
     }
 
     pub async fn add_tracks_to_playlist(
@@ -440,32 +428,28 @@ impl SpotifyClient {
         position: Option<u32>,
     ) -> Result<String> {
         super::spotify_rate_limit().await;
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token"))?;
         let mut body = serde_json::json!({ "uris": uris });
         if let Some(pos) = position {
             body["position"] = serde_json::json!(pos);
         }
         let mut resp = self
-            .http
-            .post(format!(
-                "https://api.spotify.com/v1/playlists/{playlist_id}/items"
-            ))
-            .bearer_auth(&token)
-            .json(&body)
-            .send()
+            .send_with_retry(
+                self.http
+                    .post(format!(
+                        "https://api.spotify.com/v1/playlists/{playlist_id}/items"
+                    ))
+                    .json(&body),
+            )
             .await?;
         if resp.status().as_u16() == 404 {
             resp = self
-                .http
-                .post(format!(
-                    "https://api.spotify.com/v1/playlists/{playlist_id}/items"
-                ))
-                .bearer_auth(&token)
-                .json(&body)
-                .send()
+                .send_with_retry(
+                    self.http
+                        .post(format!(
+                            "https://api.spotify.com/v1/playlists/{playlist_id}/items"
+                        ))
+                        .json(&body),
+                )
                 .await?;
         }
         let status = resp.status();
@@ -484,31 +468,27 @@ impl SpotifyClient {
         uris: &[String],
     ) -> Result<String> {
         super::spotify_rate_limit().await;
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token"))?;
         let body = serde_json::json!({
             "items": uris.iter().map(|uri| serde_json::json!({"uri": uri})).collect::<Vec<_>>()
         });
         let mut resp = self
-            .http
-            .delete(format!(
-                "https://api.spotify.com/v1/playlists/{playlist_id}/items"
-            ))
-            .bearer_auth(&token)
-            .json(&body)
-            .send()
+            .send_with_retry(
+                self.http
+                    .delete(format!(
+                        "https://api.spotify.com/v1/playlists/{playlist_id}/items"
+                    ))
+                    .json(&body),
+            )
             .await?;
         if resp.status().as_u16() == 404 {
             resp = self
-                .http
-                .delete(format!(
-                    "https://api.spotify.com/v1/playlists/{playlist_id}/items"
-                ))
-                .bearer_auth(&token)
-                .json(&body)
-                .send()
+                .send_with_retry(
+                    self.http
+                        .delete(format!(
+                            "https://api.spotify.com/v1/playlists/{playlist_id}/items"
+                        ))
+                        .json(&body),
+                )
                 .await?;
         }
         let status = resp.status();
@@ -527,17 +507,10 @@ impl SpotifyClient {
 
     pub async fn unfollow_playlist(&self, playlist_id: &str) -> Result<()> {
         super::spotify_rate_limit().await;
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token"))?;
         let resp = self
-            .http
-            .delete(format!(
+            .send_with_retry(self.http.delete(format!(
                 "https://api.spotify.com/v1/playlists/{playlist_id}/followers"
-            ))
-            .bearer_auth(&token)
-            .send()
+            )))
             .await?;
         let status = resp.status();
         if status.is_success() {
@@ -555,10 +528,6 @@ impl SpotifyClient {
         description: Option<&str>,
     ) -> Result<PlaylistSummary> {
         super::spotify_rate_limit().await;
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token"))?;
         let mut body = serde_json::json!({
             "name": name,
             "public": public,
@@ -567,11 +536,11 @@ impl SpotifyClient {
             body["description"] = serde_json::json!(desc);
         }
         let resp = self
-            .http
-            .post("https://api.spotify.com/v1/me/playlists")
-            .bearer_auth(&token)
-            .json(&body)
-            .send()
+            .send_with_retry(
+                self.http
+                    .post("https://api.spotify.com/v1/me/playlists")
+                    .json(&body),
+            )
             .await?;
         let status = resp.status();
         let text = resp.text().await?;

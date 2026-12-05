@@ -52,6 +52,7 @@ pub struct LocalPlayer {
     play_history: VecDeque<usize>,
     audio_shutdown: Arc<AtomicBool>,
     audio_thread: Option<std::thread::JoinHandle<()>>,
+    probe_blocked_until: Option<Instant>,
 }
 
 impl LocalPlayer {
@@ -81,9 +82,15 @@ impl LocalPlayer {
             })
             .context("failed to spawn local audio thread")?;
 
-        let sink = sync_rx
-            .recv()
-            .map_err(|_| anyhow::anyhow!("Audio thread panicked during startup"))??;
+        let sink = match sync_rx.recv_timeout(std::time::Duration::from_secs(10)) {
+            Ok(r) => r?,
+            Err(_) => {
+                audio_shutdown.store(true, Ordering::Relaxed);
+                return Err(anyhow::anyhow!(
+                    "Audio output initialization timed out after 10s"
+                ));
+            }
+        };
 
         sink.set_volume(volume as f32 / 100.0);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -118,6 +125,7 @@ impl LocalPlayer {
             play_history: VecDeque::new(),
             audio_shutdown,
             audio_thread: Some(audio_thread),
+            probe_blocked_until: None,
         };
 
         if let Err(e) = instance.reload_library_from_db() {
