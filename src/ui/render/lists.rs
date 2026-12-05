@@ -72,10 +72,30 @@ impl Ui {
                 ),
             ])
         } else if let Some(msg) = &state.status_msg {
-            Line::from(Span::styled(
-                msg.as_str(),
-                Style::default().fg(self.theme.info),
-            ))
+            let color = match msg.level {
+                crate::ui::StatusLevel::Info => self.theme.info,
+                crate::ui::StatusLevel::Error => self.theme.error,
+                crate::ui::StatusLevel::Action => self.theme.warning,
+            };
+            Line::from(Span::styled(msg.text.as_str(), Style::default().fg(color)))
+        } else if state.spotify_pending || state.lastfm_pending {
+            let what = if state.spotify_pending && state.lastfm_pending {
+                "Spotify + Last.fm"
+            } else if state.spotify_pending {
+                "Spotify"
+            } else {
+                "Last.fm"
+            };
+            Line::from(vec![
+                Span::styled(
+                    format!(" {what} authorization pending"),
+                    Style::default().fg(self.theme.warning),
+                ),
+                Span::styled(
+                    "  (authorize in browser - t > Account > Enter to cancel)",
+                    Style::default().fg(self.theme.text_secondary),
+                ),
+            ])
         } else if let Some(results) = &state.search_results {
             Line::from(vec![
                 Span::styled(

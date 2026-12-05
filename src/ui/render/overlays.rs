@@ -130,13 +130,13 @@ impl Ui {
         let block = self.build_panel_block(UiWidget::MainContent, true, "Add to Playlist");
 
         let mut items: Vec<ListItem> = state
-            .playlists
+            .add_to_playlist_entries
             .iter()
-            .map(|p| {
+            .map(|e| {
                 ListItem::new(Line::from(vec![
-                    Span::raw(format!(" {} ", p.name)),
+                    Span::raw(format!(" {} ", e.name)),
                     Span::styled(
-                        format!("({})", p.total_tracks),
+                        format!("({})", e.total_tracks),
                         Style::default().fg(self.theme.text_secondary),
                     ),
                 ]))
@@ -163,28 +163,30 @@ impl Ui {
         frame.render_stateful_widget(list, area, &mut state.add_to_playlist_list);
     }
 
-    pub fn render_delete_playlist_confirm(
-        &self,
-        frame: &mut Frame,
-        state: &mut UiState,
-        area: Rect,
-    ) {
-        let name = state
-            .delete_playlist_target
-            .as_deref()
-            .unwrap_or("this playlist");
-        let title = format!("Delete Playlist: {name}?");
+    pub fn render_confirm(&self, frame: &mut Frame, state: &mut UiState, area: Rect) {
+        let Some(dialog) = state.confirm.as_ref() else {
+            return;
+        };
 
-        let block = self.build_panel_block(UiWidget::MainContent, true, &title);
+        let block = self.build_panel_block(UiWidget::MainContent, true, &dialog.title);
+
+        let selected = Style::default()
+            .fg(self.theme.accent_color)
+            .add_modifier(Modifier::BOLD);
+        let normal = Style::default().fg(self.theme.text_primary);
+        let (yes_style, no_style) = if dialog.yes_selected {
+            (selected, normal)
+        } else {
+            (normal, selected)
+        };
 
         let items = vec![
+            ListItem::new(Line::from(Span::styled("  Yes (y)", yes_style))),
+            ListItem::new(Line::from(Span::styled("  No (n)", no_style))),
+            ListItem::new(Line::from("")),
             ListItem::new(Line::from(Span::styled(
-                "  Yes (y)",
-                Style::default().fg(self.theme.text_primary),
-            ))),
-            ListItem::new(Line::from(Span::styled(
-                "  No (n)",
-                Style::default().fg(self.theme.text_primary),
+                "  Arrows/j/k select - Enter confirm - Esc cancel",
+                Style::default().fg(self.theme.text_secondary),
             ))),
         ];
 
@@ -199,7 +201,7 @@ impl Ui {
             .highlight_symbol(self.theme.highlight_symbol.as_str());
 
         let mut list_state = ListState::default();
-        list_state.select(Some(0));
+        list_state.select(Some(if dialog.yes_selected { 0 } else { 1 }));
 
         frame.render_stateful_widget(list, area, &mut list_state);
     }

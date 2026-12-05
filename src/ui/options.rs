@@ -2,8 +2,8 @@
 use crate::config::AppConfig;
 use crate::settings::Settings;
 use crate::utils::cache::{CacheManager, CacheStats};
-use crate::utils::theme::Theme;
-use crossterm::event::KeyCode;
+use crate::utils::theme::{Theme, UiWidget};
+use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::{
     Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
@@ -11,9 +11,10 @@ use ratatui::{
     text::{Line, Span, Text},
     widgets::{Block, BorderType, Borders, Clear, List, ListItem, Paragraph, Wrap},
 };
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
-use super::UiState;
+use super::{UiState, panel_block};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SettingsAction {
@@ -29,6 +30,7 @@ pub enum SettingsAction {
     SetupLastfm,
     EditMusicDir,
     SaveMusicDir,
+    JumpToLibrary(usize),
 }
 
 pub struct SettingsPanel {
@@ -44,6 +46,7 @@ pub struct SettingsPanel {
     pub help_scroll: usize,
     pub music_dir_editing: bool,
     pub music_dir_input: String,
+    pub panel_rect: Cell<Rect>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,12 +73,7 @@ fn bg_style(theme: &Theme) -> Style {
 }
 
 fn section_block(title: &str, theme: &Theme) -> Block<'static> {
-    Block::default()
-        .title(format!(" {} ", title))
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme.border_subtle))
-        .style(bg_style(theme))
+    panel_block(theme, UiWidget::Settings, false, title)
 }
 
 impl SettingsPanel {
@@ -97,6 +95,7 @@ impl SettingsPanel {
             help_scroll: 0,
             music_dir_editing: false,
             music_dir_input: String::new(),
+            panel_rect: Cell::new(Rect::default()),
         }
     }
 
@@ -118,21 +117,35 @@ impl SettingsPanel {
         self.help_scroll = 0;
     }
 
-    pub async fn toggle(&mut self) {
+    pub fn toggle(
+        &mut self,
+        tx: &tokio::sync::mpsc::UnboundedSender<crate::app::deferred::AppEvent>,
+    ) {
         self.visible = !self.visible;
         if self.visible {
-            self.selected_item = 0;
-            self.load_cache_stats().await;
+            self.selected_item = self.first_selectable();
+            self.load_cache_stats(tx);
         } else {
             self.cache_stats = None;
         }
     }
 
-    pub async fn load_cache_stats(&mut self) {
+    pub fn load_cache_stats(
+        &mut self,
+        tx: &tokio::sync::mpsc::UnboundedSender<crate::app::deferred::AppEvent>,
+    ) {
         self.loading = true;
-        let stats = self.cache_manager.get_stats().await;
-        self.cache_stats = Some(stats);
-        self.loading = false;
+        let cm = self.cache_manager.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move {
+            let stats = cm.get_stats().await;
+            let _ = tx.send(crate::app::deferred::AppEvent::apply(move |app| {
+                if let Some(p) = app.settings_panel.as_mut() {
+                    p.cache_stats = Some(stats);
+                    p.loading = false;
+                }
+            }));
+        });
     }
 
     fn items_in_section(&self) -> usize {
@@ -170,12 +183,14 @@ impl SettingsPanel {
                 }
             }
             SettingsSection::Cache => 8,
-            SettingsSection::QuickAccess => 1,
+            SettingsSection::QuickAccess => {
+                crate::ui::library_items(self.config.spotify_enabled()).len()
+            }
             SettingsSection::Help => 1,
         }
     }
 
-    pub fn handle_key(&mut self, code: KeyCode) -> SettingsAction {
+    pub fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> SettingsAction {
         // Music dir inline text input mode takes priority
         if self.music_dir_editing {
             return match code {
@@ -191,11 +206,12 @@ impl SettingsPanel {
                     } else {
                         path
                     };
-                    if !path.is_empty() {
-                        self.config.local.music_dir = Some(path);
-                    } else {
-                        self.config.local.music_dir = None;
+                    if path.is_empty() {
+                        self.music_dir_editing = false;
+                        self.music_dir_input.clear();
+                        return SettingsAction::None;
                     }
+                    self.config.local.music_dir = Some(path);
                     self.save_config();
                     self.music_dir_editing = false;
                     self.music_dir_input.clear();
@@ -205,7 +221,9 @@ impl SettingsPanel {
                     self.music_dir_input.pop();
                     SettingsAction::None
                 }
-                KeyCode::Char(c) => {
+                KeyCode::Char(c)
+                    if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                {
                     self.music_dir_input.push(c);
                     SettingsAction::None
                 }
@@ -274,31 +292,27 @@ impl SettingsPanel {
 
         match code {
             KeyCode::Esc => SettingsAction::Close,
-            KeyCode::Up => {
-                if self.selected_item == 0 {
-                    self.selected_item = self.items_in_section().saturating_sub(1);
-                } else {
-                    self.selected_item -= 1;
-                }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.nav_items(-1);
                 SettingsAction::None
             }
-            KeyCode::Down => {
-                self.selected_item = (self.selected_item + 1) % self.items_in_section().max(1);
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.nav_items(1);
                 SettingsAction::None
             }
-            KeyCode::Left => {
+            KeyCode::Left | KeyCode::Char('h') => {
                 self.navigate_sections(true, false);
-                self.selected_item = 0;
+                self.selected_item = self.first_selectable();
                 SettingsAction::None
             }
-            KeyCode::Right => {
+            KeyCode::Right | KeyCode::Char('l') => {
                 self.navigate_sections(false, true);
-                self.selected_item = 0;
+                self.selected_item = self.first_selectable();
                 SettingsAction::None
             }
             KeyCode::Tab => {
                 self.navigate_sections(false, true);
-                self.selected_item = 0;
+                self.selected_item = self.first_selectable();
                 SettingsAction::None
             }
             KeyCode::Enter => match self.focused_section {
@@ -325,6 +339,7 @@ impl SettingsPanel {
                         _ => SettingsAction::None,
                     }
                 }
+                SettingsSection::QuickAccess => SettingsAction::JumpToLibrary(self.selected_item),
                 _ => SettingsAction::ToggleItem,
             },
             KeyCode::Char('c') | KeyCode::Char('C')
@@ -337,8 +352,35 @@ impl SettingsPanel {
             {
                 SettingsAction::RefreshStats
             }
+            KeyCode::Char('f') | KeyCode::Char('F')
+                if self.focused_section == SettingsSection::Cache =>
+            {
+                SettingsAction::CleanupExpired
+            }
+            KeyCode::Char('p') | KeyCode::Char('P')
+                if self.focused_section == SettingsSection::Cache =>
+            {
+                SettingsAction::RefreshPlaylists
+            }
             _ => SettingsAction::None,
         }
+    }
+
+    fn first_selectable(&self) -> usize {
+        if self.focused_section == SettingsSection::Cache {
+            4
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn nav_items(&mut self, delta: i32) {
+        let count = self.items_in_section();
+        let lo = self.first_selectable();
+        let hi = count.saturating_sub(1).max(lo);
+        let span = hi + 1 - lo;
+        let cur = self.selected_item.clamp(lo, hi) - lo;
+        self.selected_item = lo + (cur as i32 + delta).rem_euclid(span as i32) as usize;
     }
 
     fn adjust_eq_band(&mut self, delta: i8) -> bool {
@@ -380,35 +422,31 @@ impl SettingsPanel {
         }
 
         let bg = Style::default().bg(theme.background);
-        let border_color = theme.border_subtle;
         let accent_color = theme.accent_color;
         let muted_color = theme.text_secondary;
 
         let area = frame.area();
+        let width = (area.width / 2).clamp(40, 72).min(area.width);
+        let area = Rect {
+            x: area.x + area.width.saturating_sub(width),
+            width,
+            ..area
+        };
+        self.panel_rect.set(area);
 
         let popup_layout = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(2),
-                Constraint::Min(0),
-                Constraint::Length(2),
-            ])
+            .constraints([Constraint::Min(0), Constraint::Length(2)])
             .split(area);
 
-        let content_area = popup_layout[1];
-        let footer_area = popup_layout[2];
+        let content_area = popup_layout[0];
+        let footer_area = popup_layout[1];
 
         // Clean backdrop
         frame.render_widget(Clear, content_area);
         frame.render_widget(Paragraph::new("").style(bg), content_area);
 
-        let block = Block::default()
-            .title(" Settings ")
-            .title_alignment(Alignment::Center)
-            .border_type(BorderType::Rounded)
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(border_color))
-            .style(bg);
+        let block = panel_block(theme, UiWidget::Settings, true, "Settings");
 
         let inner_area = block.inner(content_area);
         frame.render_widget(block, content_area);
@@ -435,16 +473,21 @@ impl SettingsPanel {
         frame.render_widget(Paragraph::new("").style(bg), footer_area);
 
         let footer_text = if let Some(msg) = &state.status_msg {
-            Line::from(Span::styled(
-                format!(" {msg} "),
-                Style::default().fg(theme.info),
-            ))
+            let color = match msg.level {
+                crate::ui::StatusLevel::Info => theme.info,
+                crate::ui::StatusLevel::Error => theme.error,
+                crate::ui::StatusLevel::Action => theme.warning,
+            };
+            Line::from(vec![
+                Span::styled(format!(" {} ", msg.text), Style::default().fg(color)),
+                Span::styled(" Esc: Close ", Style::default().fg(muted_color)),
+            ])
         } else {
             Line::from(vec![
-                Span::styled(" Arrows: Navigate ", Style::default().fg(muted_color)),
+                Span::styled(" j/k/Arrows: Navigate ", Style::default().fg(muted_color)),
                 Span::styled(" Tab: Sections ", Style::default().fg(muted_color)),
                 Span::styled(" Enter: Select ", Style::default().fg(accent_color)),
-                Span::styled(" Esc: Close ", Style::default().fg(muted_color)),
+                Span::styled(" t/Esc: Close ", Style::default().fg(muted_color)),
             ])
         };
 
@@ -460,13 +503,12 @@ impl SettingsPanel {
         let accent_color = theme.accent_color;
         let text_color = theme.text_primary;
         let bg_color = theme.background;
-        let border_color = theme.border_subtle;
 
         let items: Vec<ListItem> = SECTIONS
             .iter()
             .map(|section| {
                 let label = match section {
-                    SettingsSection::General => "Features",
+                    SettingsSection::General => "General",
                     SettingsSection::Equalizer => "Equalizer",
                     SettingsSection::Account => "Account",
                     SettingsSection::Cache => "Cache",
@@ -491,20 +533,15 @@ impl SettingsPanel {
         }
 
         let list = List::new(items)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(border_color))
-                    .style(Style::default().bg(bg_color)),
-            )
+            .block(panel_block(theme, UiWidget::Settings, true, "Sections"))
             .style(Style::default().bg(bg_color))
             .highlight_style(
                 Style::default()
-                    .bg(theme.highlight_bg)
-                    .fg(accent_color)
+                    .bg(theme.background_element)
+                    .fg(theme.primary)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol(" ");
+            .highlight_symbol(theme.highlight_symbol.as_str());
 
         frame.render_stateful_widget(list, area, &mut list_state);
     }
@@ -524,7 +561,9 @@ impl SettingsPanel {
             SettingsSection::Equalizer => self.render_equalizer_section(frame, area, theme),
             SettingsSection::Account => self.render_account_section(frame, state, area, theme),
             SettingsSection::Cache => self.render_cache_section(frame, area, theme),
-            SettingsSection::QuickAccess => self.render_quick_access_section(frame, area, theme),
+            SettingsSection::QuickAccess => {
+                self.render_quick_access_section(frame, area, theme, state.library_items)
+            }
             SettingsSection::Help => self.render_help_section(frame, area, theme),
         }
     }
@@ -564,7 +603,7 @@ impl SettingsPanel {
                 } else if enabled {
                     ("On", enabled_color)
                 } else {
-                    ("Off", disabled_color)
+                    ("Off", theme.text_secondary)
                 };
                 let line_style = if is_selected {
                     Style::default()
@@ -813,7 +852,24 @@ impl SettingsPanel {
                 ];
                 if is_selected && !self.music_dir_editing {
                     let hint = match *label {
-                        "Spotify" | "Last.fm" => "  (Enter: setup instructions)",
+                        "Spotify" => {
+                            if state.spotify_pending {
+                                "  (Enter: cancel auth)"
+                            } else if state.spotify_authenticated {
+                                "  (Enter: re-authorize)"
+                            } else {
+                                "  (Enter: authorize)"
+                            }
+                        }
+                        "Last.fm" => {
+                            if state.lastfm_pending {
+                                "  (Enter: cancel auth)"
+                            } else if state.lastfm_connected {
+                                "  (Enter: disconnect)"
+                            } else {
+                                "  (Enter: authorize)"
+                            }
+                        }
                         "Music dir" => "  (Enter: edit path)",
                         "Discord" => "  (Enter: toggle)",
                         _ => "",
@@ -930,29 +986,40 @@ impl SettingsPanel {
         frame.render_stateful_widget(list, inner, &mut list_state);
     }
 
-    fn render_quick_access_section(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
-        let block = section_block("Quick Access Setup", theme);
+    fn render_quick_access_section(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        theme: &Theme,
+        items: &[&str],
+    ) {
+        let block = section_block("Quick Access", theme);
         let inner = block.inner(area);
         frame.render_widget(block, area);
 
-        let mut content = vec![
-            Line::from("  Quick access search supports:"),
-            Line::from(""),
-        ];
-        if self.config.spotify_enabled() {
-            content.push(Line::from("  \u{2022} Playlists (Spotify)"));
-            content.push(Line::from("  \u{2022} Albums (Spotify)"));
-            content.push(Line::from("  \u{2022} Artists (Spotify)"));
-            content.push(Line::from("  \u{2022} Liked Songs (Spotify)"));
-        }
-        content.push(Line::from("  \u{2022} Local Files"));
+        let list_items: Vec<ListItem> = items
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let style = if i == self.selected_item {
+                    Style::default()
+                        .fg(theme.accent_color)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme.text_primary)
+                };
+                ListItem::new(Line::from(Span::styled(format!("  {name} "), style)))
+            })
+            .collect();
 
-        frame.render_widget(
-            Paragraph::new(content)
-                .style(bg_style(theme))
-                .wrap(Wrap { trim: false }),
-            inner,
-        );
+        let list = List::new(list_items)
+            .style(bg_style(theme))
+            .highlight_style(Style::default().bg(theme.highlight_bg))
+            .highlight_symbol(theme.highlight_symbol.as_str());
+
+        let mut list_state =
+            ratatui::widgets::ListState::default().with_selected(Some(self.selected_item));
+        frame.render_stateful_widget(list, inner, &mut list_state);
     }
 
     fn render_help_section(&self, frame: &mut Frame, area: Rect, theme: &Theme) {

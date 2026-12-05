@@ -48,8 +48,10 @@ impl Ui {
                             ),
                         ])),
                         LocalNode::Track { track, .. } => {
-                            let is_playing =
-                                state.playback.title == track.name && state.playback.is_local;
+                            let is_playing = track.name == state.playback.title
+                                && state.playback.is_local
+                                && (state.playback.artist.is_empty()
+                                    || track.artist == state.playback.artist);
                             let icon = " ";
                             let title_style = if is_playing {
                                 Style::default()

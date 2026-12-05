@@ -34,7 +34,8 @@ impl Ui {
                     let Some(t) = state.tracks.get(real_idx) else {
                         return ListItem::new(Line::default());
                     };
-                    let is_playing = state.playback.title == t.name;
+                    let is_playing = t.name == state.playback.title
+                        && (state.playback.artist.is_empty() || t.artist == state.playback.artist);
                     let style = if is_playing {
                         Style::default()
                             .fg(self.theme.success)
@@ -133,7 +134,8 @@ impl Ui {
                 let Some(t) = state.tracks.get(real_idx) else {
                     return ListItem::new(Line::default());
                 };
-                let is_playing = state.playback.title == t.name;
+                let is_playing = t.name == state.playback.title
+                    && (state.playback.artist.is_empty() || t.artist == state.playback.artist);
                 let style = if is_playing {
                     Style::default()
                         .fg(self.theme.success)

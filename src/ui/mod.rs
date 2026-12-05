@@ -10,7 +10,10 @@ pub use local_tree::{LIBRARY_ITEMS, LocalFileTree, LocalNode, library_items};
 pub use options::SettingsPanel;
 pub use playback::PlaybackState;
 pub use search::{PodcastSelection, SearchResults};
-pub use state::{ActiveContent, CompactItem, Focus, SearchPanel, UiState};
+pub use state::{
+    ActiveContent, AddToPlaylistEntry, CompactItem, ConfirmAction, ConfirmDialog, Focus,
+    SearchPanel, StatusLevel, StatusMsg, UiState,
+};
 
 use crate::utils::debug_overlay::DebugOverlay;
 use crate::utils::theme::{
@@ -40,6 +43,50 @@ pub struct Ui {
     cached_fullscreen_show_album_art: bool,
 }
 
+pub(crate) fn panel_block(
+    theme: &Theme,
+    widget: UiWidget,
+    focused: bool,
+    title: &str,
+) -> Block<'static> {
+    use crate::utils::theme::BorderStyle as B;
+
+    let cfg: BorderConfig = theme.borders.get(&widget).cloned().unwrap_or_default();
+
+    let color = if focused {
+        cfg.color_focused.unwrap_or(theme.border_active)
+    } else {
+        cfg.color_unfocused.unwrap_or(theme.border_subtle)
+    };
+
+    let mut block = match cfg.style {
+        B::LeftBar => Block::default()
+            .borders(Borders::LEFT)
+            .border_type(BorderType::Thick),
+        B::Rounded => Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded),
+        B::Thick => Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Thick),
+        B::None => Block::default(),
+    };
+
+    block = block.border_style(Style::default().fg(color));
+    if !theme.transparent_background {
+        block = block.style(Style::default().bg(theme.background_panel));
+    }
+    block.title_top(
+        Line::from(vec![Span::styled(
+            format!(" {} ", title),
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        )])
+        .alignment(Alignment::Left),
+    )
+}
+
 impl Ui {
     pub fn new(theme: Theme, debug_overlay: Arc<DebugOverlay>) -> Self {
         Self {
@@ -60,44 +107,20 @@ impl Ui {
     }
 
     pub fn build_panel_block(&self, widget: UiWidget, focused: bool, title: &str) -> Block<'_> {
+        panel_block(&self.theme, widget, focused, title)
+    }
+
+    pub fn list_insets(&self, widget: UiWidget) -> (u16, u16) {
         use crate::utils::theme::BorderStyle as B;
-
         let cfg: BorderConfig = self.theme.borders.get(&widget).cloned().unwrap_or_default();
-
-        let color = if focused {
-            cfg.color_focused.unwrap_or(self.theme.border_active)
-        } else {
-            cfg.color_unfocused.unwrap_or(self.theme.border_subtle)
+        let bottom = match cfg.style {
+            B::Rounded | B::Thick => 1,
+            B::LeftBar | B::None => match widget {
+                UiWidget::Library => 0,
+                _ => 1,
+            },
         };
-
-        let mut block = match cfg.style {
-            B::LeftBar => Block::default()
-                .borders(Borders::LEFT)
-                .border_type(BorderType::Thick),
-            B::Rounded => Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Rounded),
-            B::Thick => Block::default()
-                .borders(Borders::ALL)
-                .border_type(BorderType::Thick),
-            B::None => Block::default(),
-        };
-
-        block = block.border_style(Style::default().fg(color));
-        if !self.theme.transparent_background {
-            block = block.style(Style::default().bg(self.theme.background_panel));
-        }
-        block = block.title_top(
-            Line::from(vec![Span::styled(
-                format!(" {} ", title),
-                Style::default()
-                    .fg(self.theme.primary)
-                    .add_modifier(Modifier::BOLD),
-            )])
-            .alignment(Alignment::Left),
-        );
-
-        block
+        (1, bottom)
     }
 
     fn build_fullscreen_tree(&mut self, state: &UiState) {

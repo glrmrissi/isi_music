@@ -94,7 +94,7 @@ impl Ui {
                         .add_modifier(Modifier::BOLD),
                 )));
                 lines.push(Line::from(Span::styled(
-                    "   Run: isi-music setup-spotify",
+                    "   Press ENTER to connect (opens browser)",
                     Style::default().fg(self.theme.accent_color),
                 )));
                 lines.push(Line::from(Span::styled(
@@ -112,7 +112,7 @@ impl Ui {
                     .add_modifier(Modifier::BOLD),
             )));
             lines.push(Line::from(Span::styled(
-                "   Set [local] music_dir in config.toml",
+                "   Press t > Account > Music dir to pick a folder",
                 Style::default().fg(self.theme.accent_color),
             )));
             lines.push(Line::from(Span::styled(
@@ -122,6 +122,15 @@ impl Ui {
                     .add_modifier(Modifier::DIM),
             )));
             lines.push(Line::from(""));
+            if state.first_run {
+                lines.push(Line::from(Span::styled(
+                    " First run — press ? anytime to see every keybind",
+                    Style::default()
+                        .fg(self.theme.text_secondary)
+                        .add_modifier(Modifier::DIM),
+                )));
+                lines.push(Line::from(""));
+            }
             lines.push(Line::from(Span::styled(
                 "TAB navigate   ENTER select   / search   ? help   q quit",
                 Style::default()
@@ -173,7 +182,7 @@ impl Ui {
             ];
             if state.spotify_enabled {
                 lines.push(Line::from(Span::styled(
-                    "Want Spotify streaming? Run: isi-music setup-spotify",
+                    "Want Spotify streaming? Press ENTER to connect",
                     Style::default().fg(self.theme.accent_color),
                 )));
                 lines.push(Line::from(""));
