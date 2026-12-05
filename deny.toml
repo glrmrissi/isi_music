@@ -17,6 +17,12 @@ ignore = [
     # The Marvin Attack recovers private keys via timing on decrypt operations not applicable
     # to signature verification. Risk is effectively zero for this use case.
     "RUSTSEC-2023-0071",
+    # chrono: unmaintained, no patched version exists. It cannot be removed from the
+    # dependency tree: oauth2 v5 (pulled in by librespot-oauth/librespot-core) depends on
+    # it transitively, so even migrating isi-music's direct usage to jiff/time would not
+    # eliminate it. The advisory is informational (maintenance status), not a known
+    # vulnerability. Revisit when upstream oauth2 drops chrono.
+    "RUSTSEC-2026-0543",
 ]
 unmaintained = "workspace"
 
