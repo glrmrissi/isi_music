@@ -16,6 +16,7 @@ impl NativePlayer {
     }
 
     pub fn set_queue(&mut self, uris: Vec<String>, start_index: usize) {
+        self.preloaded_index = None;
         self.queue = uris;
         self.play_at(start_index);
     }
@@ -86,8 +87,19 @@ impl NativePlayer {
         }
     }
 
+    fn shuffled_next_index(&self) -> Option<usize> {
+        let idx = self.current_index?;
+        let len = self.queue.len();
+        if len <= 1 {
+            return None;
+        }
+        let mut rng = rand::thread_rng();
+        let candidates: Vec<usize> = (0..len).filter(|&i| i != idx).collect();
+        candidates.choose(&mut rng).copied()
+    }
+
     pub fn preload_next(&mut self) {
-        if self.repeat == RepeatMode::Track || self.shuffle {
+        if self.repeat == RepeatMode::Track {
             return;
         }
 
@@ -101,7 +113,12 @@ impl NativePlayer {
             return;
         }
 
-        let next_idx = self.next_index();
+        let next_idx = if self.shuffle {
+            self.shuffled_next_index()
+        } else {
+            self.next_index()
+        };
+        self.preloaded_index = if self.shuffle { next_idx } else { None };
 
         if let Some(idx) = next_idx
             && let Some(uri) = self.queue.get(idx)
@@ -130,6 +147,7 @@ impl NativePlayer {
 
     pub fn next(&mut self) -> bool {
         self.playing_queued = None;
+        let preloaded = self.preloaded_index.take();
         if self.repeat == RepeatMode::Track
             && let Some(idx) = self.current_index
         {
@@ -154,9 +172,14 @@ impl NativePlayer {
         if let Some(idx) = self.current_index {
             let len = self.queue.len();
             let next = if self.shuffle && len > 1 {
-                let mut rng = rand::thread_rng();
-                let candidates: Vec<usize> = (0..len).filter(|&i| i != idx).collect();
-                *candidates.choose(&mut rng).unwrap_or(&((idx + 1) % len))
+                match preloaded {
+                    Some(pre) if pre < len && pre != idx => pre,
+                    _ => {
+                        let mut rng = rand::thread_rng();
+                        let candidates: Vec<usize> = (0..len).filter(|&i| i != idx).collect();
+                        *candidates.choose(&mut rng).unwrap_or(&((idx + 1) % len))
+                    }
+                }
             } else {
                 idx + 1
             };
@@ -197,6 +220,7 @@ impl NativePlayer {
             return false;
         }
         let remove = idx - keep_behind;
+        self.preloaded_index = None;
         self.queue.drain(0..remove);
         if let Some(i) = &mut self.current_index {
             *i -= remove;

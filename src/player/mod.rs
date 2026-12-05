@@ -5,7 +5,9 @@ mod types;
 
 pub use local::LocalPlayer;
 pub use native::NativePlayer;
-pub use token::ensure_streaming_auth;
+pub(crate) use native::mercury::fetch_playlist_tracks_via_mercury;
+pub(crate) use token::obtain_streaming_token;
+pub use token::{StreamingAuthError, ensure_streaming_auth};
 pub(crate) use types::remember_play_history;
 pub use types::{PlayerNotification, QueuedTrack, RepeatMode};
 // Re-exported for tests/app/player.rs.
@@ -14,10 +16,7 @@ pub(crate) use types::MAX_PLAY_HISTORY;
 
 use crate::spotify::TrackSummary;
 use crate::ui::PlaybackState;
-use anyhow::Result;
-use std::future::Future;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 pub trait AudioPlayer: Send {
@@ -90,12 +89,7 @@ pub trait AudioPlayer: Send {
         None
     }
 
-    fn fetch_playlist_via_mercury<'a>(
-        &'a self,
-        _playlist_uri: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<TrackSummary>>> + Send + 'a>> {
-        Box::pin(async {
-            anyhow::bail!("Mercury playlist fetch not supported by this player backend")
-        })
+    fn session_handle(&self) -> Option<librespot_core::session::Session> {
+        None
     }
 }

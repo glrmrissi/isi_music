@@ -3,6 +3,28 @@ use crate::config::OFFICIAL_CLIENT_ID;
 use anyhow::Result;
 use tracing::{debug, info, warn};
 
+#[derive(Debug)]
+pub enum StreamingAuthError {
+    NotInitialized,
+    Rejected(String),
+}
+
+impl std::fmt::Display for StreamingAuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotInitialized => {
+                f.write_str("Streaming authentication is not initialized; run setup-spotify first")
+            }
+            Self::Rejected(msg) => write!(
+                f,
+                "Streaming authentication expired; run setup-spotify again: {msg}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StreamingAuthError {}
+
 pub(super) enum StreamingRefreshError {
     Rejected(String),
     Transient(anyhow::Error),
@@ -39,9 +61,9 @@ pub async fn ensure_streaming_auth() -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn obtain_streaming_token() -> Result<String> {
+pub(crate) async fn obtain_streaming_token() -> Result<String> {
     let Some(rt) = config::load_streaming_refresh_token() else {
-        anyhow::bail!("Streaming authentication is not initialized; run setup-spotify first");
+        return Err(StreamingAuthError::NotInitialized.into());
     };
 
     match refresh_streaming_token(&rt).await {
@@ -51,8 +73,7 @@ pub(super) async fn obtain_streaming_token() -> Result<String> {
         }
         Err(StreamingRefreshError::Rejected(msg)) => {
             config::clear_streaming_refresh_token();
-            Err(anyhow::anyhow!(msg)
-                .context("Streaming authentication expired; run setup-spotify again"))
+            Err(StreamingAuthError::Rejected(msg).into())
         }
         Err(StreamingRefreshError::Transient(e)) => Err(e),
     }
@@ -64,7 +85,7 @@ async fn refresh_streaming_token(refresh_token: &str) -> Result<String, Streamin
         .pool_max_idle_per_host(1)
         .pool_idle_timeout(std::time::Duration::from_secs(10))
         .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+        .map_err(|e| StreamingRefreshError::Transient(e.into()))?;
     let resp = http
         .post("https://accounts.spotify.com/api/token")
         .form(&[

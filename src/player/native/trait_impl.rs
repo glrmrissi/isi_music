@@ -1,11 +1,8 @@
 use crate::config;
 use crate::spotify::TrackSummary;
 use crate::ui::PlaybackState;
-use anyhow::Result;
 use librespot_core::spotify_uri::SpotifyUri;
-use std::future::Future;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, atomic::Ordering};
 use tracing::{error, info};
 
@@ -216,10 +213,7 @@ impl AudioPlayer for NativePlayer {
         })
     }
 
-    fn fetch_playlist_via_mercury<'a>(
-        &'a self,
-        playlist_uri: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<TrackSummary>>> + Send + 'a>> {
-        Box::pin(self.fetch_playlist_tracks_via_mercury(playlist_uri))
+    fn session_handle(&self) -> Option<librespot_core::session::Session> {
+        Some(self._session.clone())
     }
 }

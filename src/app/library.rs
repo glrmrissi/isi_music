@@ -185,10 +185,10 @@ fn scan_dir(
 }
 
 impl App {
-    pub async fn handle_library_item(&mut self, idx: usize) -> bool {
+    pub fn handle_library_item(&mut self, idx: usize) -> bool {
         if !self.spotify_enabled {
             // Spotify is disabled, only "Local Files" exists in the library
-            self.load_local_files().await;
+            self.load_local_files();
             return false;
         }
         if idx != 5
@@ -197,105 +197,118 @@ impl App {
                 .authenticated
                 .load(std::sync::atomic::Ordering::Relaxed)
         {
-            self.state.status_msg = Some(
-                "Spotify not connected - only Local Files available. Run: isi-music setup-spotify"
+            self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                "Spotify not connected - only Local Files available. Press t > Account > Spotify to connect"
                     .to_string(),
-            );
+            ));
             return false;
         }
         match idx {
             0 => {
                 self.state.push_nav();
                 self.fetcher.cancel_all_pending(&mut self.state);
-                self.state.status_msg = Some("Loading Liked Songs…".to_string());
+                self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                    "Loading Liked Songs…".to_string(),
+                ));
                 self.state.loading = true;
                 self.state.active_playlist_uri = Some("liked_songs".to_string());
                 self.state.active_playlist_id = Some("liked_songs".to_string());
                 let spotify = Arc::clone(&self.spotify);
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
                 self.fetcher.stream_rx = Some(rx);
-                tokio::spawn(async move {
-                    let _ = spotify.stream_liked_tracks(tx).await;
+                crate::app::fetcher::spawn_stream(tx, move |tx| async move {
+                    spotify.stream_liked_tracks(tx).await
                 });
             }
             1 => {
                 self.state.push_nav();
                 self.fetcher.cancel_all_pending(&mut self.state);
-                self.state.status_msg = Some("Loading saved albums…".to_string());
+                self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                    "Loading saved albums…".to_string(),
+                ));
                 self.state.loading = true;
                 self.state.active_playlist_uri = None;
                 self.state.active_playlist_id = None;
                 let spotify = Arc::clone(&self.spotify);
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
                 self.fetcher.stream_rx = Some(rx);
-                tokio::spawn(async move {
-                    let _ = spotify.stream_saved_albums(tx).await;
+                crate::app::fetcher::spawn_stream(tx, move |tx| async move {
+                    spotify.stream_saved_albums(tx).await
                 });
             }
             2 => {
                 self.state.push_nav();
                 self.fetcher.cancel_all_pending(&mut self.state);
-                self.state.status_msg = Some("Loading followed artists…".to_string());
+                self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                    "Loading followed artists…".to_string(),
+                ));
                 self.state.loading = true;
                 self.state.active_playlist_uri = None;
                 self.state.active_playlist_id = None;
                 let spotify = Arc::clone(&self.spotify);
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
                 self.fetcher.stream_rx = Some(rx);
-                tokio::spawn(async move {
-                    let _ = spotify.stream_followed_artists(tx).await;
+                crate::app::fetcher::spawn_stream(tx, move |tx| async move {
+                    spotify.stream_followed_artists(tx).await
                 });
             }
             3 => {
                 self.state.push_nav();
                 self.fetcher.cancel_all_pending(&mut self.state);
-                self.state.status_msg = Some("Loading saved shows…".to_string());
+                self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                    "Loading saved shows…".to_string(),
+                ));
                 self.state.loading = true;
                 self.state.active_playlist_uri = None;
                 self.state.active_playlist_id = None;
                 let spotify = Arc::clone(&self.spotify);
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
                 self.fetcher.stream_rx = Some(rx);
-                tokio::spawn(async move {
-                    let _ = spotify.stream_saved_shows(tx).await;
+                crate::app::fetcher::spawn_stream(tx, move |tx| async move {
+                    spotify.stream_saved_shows(tx).await
                 });
             }
             4 => {
                 self.state.push_nav();
                 self.fetcher.cancel_all_pending(&mut self.state);
-                self.state.status_msg = Some("Loading saved episodes…".to_string());
+                self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                    "Loading saved episodes…".to_string(),
+                ));
                 self.state.loading = true;
                 self.state.active_playlist_uri = Some("saved_episodes".to_string());
                 self.state.active_playlist_id = Some("saved_episodes".to_string());
                 let spotify = Arc::clone(&self.spotify);
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
                 self.fetcher.stream_rx = Some(rx);
-                tokio::spawn(async move {
-                    let _ = spotify.stream_saved_episodes(tx).await;
+                crate::app::fetcher::spawn_stream(tx, move |tx| async move {
+                    spotify.stream_saved_episodes(tx).await
                 });
             }
             5 => {
-                self.load_local_files().await;
+                self.load_local_files();
             }
             _ => {}
         }
         false
     }
 
-    pub async fn handle_playlist_item(&mut self, idx: usize) -> bool {
+    pub fn handle_playlist_item(&mut self, idx: usize) -> bool {
         let playlist = match self.state.playlists.get(idx) {
             Some(p) => p.clone(),
             None => return false,
         };
 
         if playlist.uri.starts_with(LOCAL_FOLDER_URI_PREFIX) {
-            self.load_local_folder(&playlist).await;
+            self.load_local_folder(&playlist);
             return false;
         }
 
         self.state.push_nav();
         self.fetcher.cancel_all_pending(&mut self.state);
-        self.state.status_msg = Some(format!("Loading {}…", playlist.name));
+        self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
+            "Loading {}…",
+            playlist.name
+        )));
         self.state.loading = true;
         self.state.active_playlist_uri = Some(playlist.uri.clone());
         self.state.active_playlist_id = Some(playlist.id.clone());
@@ -303,16 +316,19 @@ impl App {
         let playlist_id = playlist.id;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         self.fetcher.stream_rx = Some(rx);
-        tokio::spawn(async move {
-            let _ = spotify.stream_playlist_tracks(&playlist_id, tx).await;
+        crate::app::fetcher::spawn_stream(tx, move |tx| async move {
+            spotify.stream_playlist_tracks(&playlist_id, tx).await
         });
         false
     }
 
-    pub async fn load_local_folder(&mut self, playlist: &PlaylistSummary) {
+    pub fn load_local_folder(&mut self, playlist: &PlaylistSummary) {
         self.state.push_nav();
         self.fetcher.cancel_all_pending(&mut self.state);
-        self.state.status_msg = Some(format!("Loading {}…", playlist.name));
+        self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
+            "Loading {}…",
+            playlist.name
+        )));
         self.state.loading = true;
         self.state.active_playlist_uri = Some(playlist.uri.clone());
         self.state.active_playlist_id = Some(playlist.id.clone());
@@ -328,7 +344,7 @@ impl App {
         });
     }
 
-    pub async fn load_local_files(&mut self) {
+    pub fn load_local_files(&mut self) {
         let cfg = crate::config::AppConfig::load().unwrap_or_default();
         let raw_dir = match cfg.local.music_dir {
             Some(d) => d,
@@ -336,7 +352,10 @@ impl App {
                 let path = crate::config::config_path()
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|_| "config.toml".to_string());
-                self.state.status_msg = Some(format!("Set [local] music_dir in {}", path));
+                self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
+                    "Set [local] music_dir in {}",
+                    path
+                )));
                 return;
             }
         };
@@ -352,20 +371,29 @@ impl App {
         };
 
         if !dir.exists() {
-            self.state.status_msg = Some(format!("Directory not found: {}", dir.display()));
+            self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
+                "Directory not found: {}",
+                dir.display()
+            )));
             return;
         }
         if self.fetcher.local_scan_rx.is_some() {
-            self.state.status_msg = Some("A local file scan is already running".to_string());
+            self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                "A local file scan is already running".to_string(),
+            ));
             return;
         }
         let Some(scan_guard) = self.fetcher.try_start_local_scan() else {
-            self.state.status_msg = Some("A local file scan is already running".to_string());
+            self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                "A local file scan is already running".to_string(),
+            ));
             return;
         };
 
         self.state.push_nav();
-        self.state.status_msg = Some("Loading local files...".to_string());
+        self.state.status_msg = Some(crate::ui::StatusMsg::info(
+            "Loading local files...".to_string(),
+        ));
         self.state.active_content = ActiveContent::LocalFiles;
         self.state.focus = Focus::Tracks;
 
@@ -410,18 +438,31 @@ impl App {
 
                 self.fetcher.local_scan_total = track_count;
 
+                if let Some(q) = self.fetcher.pending_local_search.take() {
+                    self.finish_local_search(&q);
+                    return;
+                }
+
                 if track_count == 0 {
-                    self.state.status_msg = Some("No audio files found".to_string());
+                    self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                        "No audio files found".to_string(),
+                    ));
                 } else {
-                    self.state.status_msg = Some(format!("{track_count} local tracks loaded"));
+                    self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
+                        "{track_count} local tracks loaded"
+                    )));
                 }
                 self.needs_redraw = true;
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
                 self.fetcher.local_scan_rx = None;
                 self.state.loading = false;
-                self.state.status_msg = Some("Local scan failed".to_string());
+                self.state.status_msg =
+                    Some(crate::ui::StatusMsg::error("Local scan failed".to_string()));
                 self.needs_redraw = true;
+                if let Some(q) = self.fetcher.pending_local_search.take() {
+                    self.finish_local_search(&q);
+                }
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
         }
@@ -614,7 +655,7 @@ fn build_track_from_path(
                             &row.get::<_, String>(2)?,
                         )
                         .into_owned(),
-                        duration_ms: row.get(3)?,
+                        duration_ms: row.get::<_, i64>(3)? as u64,
                         uri: uri.to_string(),
                         cover_path: row.get(4).ok(),
                         added_at: None,

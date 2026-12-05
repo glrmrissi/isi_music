@@ -2,6 +2,7 @@ use std::time::Instant;
 use tracing::{info, warn};
 
 use crate::App;
+use crate::app::deferred::AppEvent;
 use crate::player::{AudioPlayer, NativePlayer};
 use crate::ui::{Focus, SearchPanel};
 
@@ -148,8 +149,17 @@ impl App {
                 self.on_track_started();
             }
 
-            if let Some(pos) = self.state.tracks.iter().position(|t| t.uri == cur.uri) {
-                self.state.track_list.select(Some(pos));
+            if matches!(
+                self.state.active_content,
+                crate::ui::ActiveContent::Tracks | crate::ui::ActiveContent::None
+            ) && let Some(pos) = self.state.tracks.iter().position(|t| t.uri == cur.uri)
+                && let Some(display_pos) = self
+                    .state
+                    .sorted_track_indices
+                    .iter()
+                    .position(|&i| i == pos)
+            {
+                self.state.track_list.select(Some(display_pos));
             }
         }
     }
@@ -200,11 +210,12 @@ impl App {
         let mut items: Vec<(String, String)> = Vec::new();
 
         if let Some(p) = &self.player_mgr.player {
-            items.extend(
-                p.user_queue()
-                    .iter()
-                    .map(|t| (t.name.clone(), t.artist.clone())),
-            );
+            items.extend(p.user_queue().iter().map(|t| {
+                (
+                    crate::app::metadata::sanitize_inline(&t.name).into_owned(),
+                    crate::app::metadata::sanitize_inline(&t.artist).into_owned(),
+                )
+            }));
         }
         if let Some(p) = &self.player_mgr.parked_player {
             let prefix = if self.player_mgr.local_active {
@@ -212,17 +223,22 @@ impl App {
             } else {
                 "* "
             };
-            items.extend(
-                p.user_queue()
-                    .iter()
-                    .map(|t| (format!("{}{}", prefix, t.name), t.artist.clone())),
-            );
+            items.extend(p.user_queue().iter().map(|t| {
+                (
+                    format!(
+                        "{}{}",
+                        prefix,
+                        crate::app::metadata::sanitize_inline(&t.name)
+                    ),
+                    crate::app::metadata::sanitize_inline(&t.artist).into_owned(),
+                )
+            }));
         }
 
         self.state.queue_items = items;
     }
 
-    pub async fn radio_refill(&mut self) {
+    pub fn radio_refill(&mut self) {
         // Seed from the current playing track first, then recent tracks
         let mut seeds: Vec<String> = Vec::new();
         if self.current_track_uri.starts_with("spotify:track:") {
@@ -234,50 +250,71 @@ impl App {
             }
         }
         if seeds.is_empty() {
-            self.state.status_msg =
-                Some("Autoplay: no seed track — play a Spotify track first".to_string());
+            self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                "Autoplay: no seed track — play a Spotify track first".to_string(),
+            ));
             return;
         }
 
-        match self.spotify.fetch_recommendations(&seeds, 20).await {
-            Ok(tracks) if !tracks.is_empty() => {
-                let count = tracks.len();
-                if let Some(player) = &mut self.player_mgr.player {
-                    // Also update playing_tracks so the now-playing display
-                    // (title/artist/album) works for autoplay-queued tracks
-                    self.player_mgr.playing_tracks.reserve(tracks.len());
-                    for t in &tracks {
-                        player.add_to_queue(
-                            t.uri.clone(),
-                            t.name.clone(),
-                            t.artist.clone(),
-                            t.album.clone(),
-                            t.duration_ms,
-                            None,
-                        );
+        let spotify = std::sync::Arc::clone(&self.spotify);
+        let tx = self.app_event_tx.clone();
+        tokio::spawn(async move {
+            let result = spotify.fetch_recommendations(&seeds, 20).await;
+            let _ = tx.send(AppEvent::apply(move |app| match result {
+                Ok(tracks) if !tracks.is_empty() => {
+                    let count = tracks.len();
+                    if let Some(player) = &mut app.player_mgr.player {
+                        // Also update playing_tracks so the now-playing display
+                        // (title/artist/album) works for autoplay-queued tracks
+                        app.player_mgr.playing_tracks.reserve(tracks.len());
+                        for t in &tracks {
+                            player.add_to_queue(
+                                t.uri.clone(),
+                                t.name.clone(),
+                                t.artist.clone(),
+                                t.album.clone(),
+                                t.duration_ms,
+                                None,
+                            );
+                        }
+                        app.player_mgr.playing_tracks.extend(tracks);
+                        let label = "Autoplay";
+                        app.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
+                            "{label}: queued {count} tracks"
+                        )));
+                        if player.next() {
+                            app.sync_track_selection();
+                            app.sync_queue_display();
+                            app.kick_playback_sync();
+                        } else {
+                            app.sync_queue_display();
+                        }
                     }
-                    self.player_mgr.playing_tracks.extend(tracks);
-                    let label = "Autoplay";
-                    self.state.status_msg = Some(format!("{label}: queued {count} tracks"));
-                    self.sync_queue_display();
                 }
-            }
-            Ok(_) | Err(_) => {
-                // Only disable radio_mode if it was manually toggled, not autoplay
-                if self.player_mgr.radio_mode {
-                    self.player_mgr.radio_mode = false;
-                    self.state.playback.radio_mode = false;
-                    self.state.status_msg =
-                        Some("Autoplay: could not find tracks, autoplay off".to_string());
-                } else {
-                    self.state.status_msg =
-                        Some("Autoplay: could not find recommendations".to_string());
+                Ok(_) => {
+                    // Only disable radio_mode if it was manually toggled, not autoplay
+                    if app.player_mgr.radio_mode {
+                        app.player_mgr.radio_mode = false;
+                        app.state.playback.radio_mode = false;
+                        app.state.status_msg = Some(crate::ui::StatusMsg::info(
+                            "Autoplay: could not find tracks, autoplay off".to_string(),
+                        ));
+                    } else {
+                        app.state.status_msg = Some(crate::ui::StatusMsg::info(
+                            "Autoplay: could not find recommendations".to_string(),
+                        ));
+                    }
                 }
-            }
-        }
+                Err(e) => {
+                    warn!("Autoplay recommendation fetch failed: {e:#}");
+                    app.state.status_msg =
+                        Some(crate::ui::StatusMsg::error(format!("Autoplay error: {e}")));
+                }
+            }));
+        });
     }
 
-    pub async fn get_similar_tracks(&mut self) {
+    pub fn get_similar_tracks(&mut self) {
         let seed_uri = match self.state.focus {
             Focus::Tracks => self
                 .state
@@ -300,49 +337,66 @@ impl App {
         };
 
         let Some(uri) = seed_uri else {
-            self.state.status_msg = Some("Select a track or artist first".to_string());
+            self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                "Select a track or artist first".to_string(),
+            ));
             return;
         };
 
         if uri.starts_with("file://") {
             self.state.status_msg = if !self.spotify_enabled {
-                Some("Recommendations require Spotify (disabled in config.toml)".to_string())
+                Some(crate::ui::StatusMsg::info(
+                    "Recommendations require Spotify (disabled in config.toml)",
+                ))
             } else {
-                Some("Recommendations require a Spotify track or artist".to_string())
+                Some(crate::ui::StatusMsg::info(
+                    "Recommendations require a Spotify track or artist",
+                ))
             };
             return;
         }
 
-        self.state.status_msg = Some("Fetching similar tracks…".to_string());
+        self.state.status_msg = Some(crate::ui::StatusMsg::info(
+            "Fetching similar tracks…".to_string(),
+        ));
 
-        match self.spotify.fetch_recommendations(&[uri], 30).await {
-            Ok(tracks) => {
-                let count = tracks.len();
-                self.state.tracks = tracks;
-                self.state.tracks_total = count as u32;
-                self.state.tracks_offset = count as u32;
-                self.state.tracks_api_offset = count as u32;
-                self.state.active_playlist_uri = Some("radio:recommendations".to_string());
-                self.state.active_playlist_id = Some("radio:recommendations".to_string());
-                self.state.track_sort_by = crate::ui::state::TrackSortBy::Default;
-                self.state.rebuild_sort_indices();
-                self.state.push_nav();
-                self.state.active_content = crate::ui::ActiveContent::Tracks;
-                self.state.search_results = None;
-                self.state.focus = Focus::Tracks;
-                self.state.status_msg = if count == 0 {
-                    Some("No recommendations found".to_string())
-                } else {
-                    Some(format!("{count} similar tracks"))
-                };
-            }
-            Err(e) => {
-                self.state.status_msg = Some(format!("Recommendations failed: {e}"));
-            }
-        }
+        let spotify = std::sync::Arc::clone(&self.spotify);
+        let tx = self.app_event_tx.clone();
+        tokio::spawn(async move {
+            let result = spotify.fetch_recommendations(&[uri], 30).await;
+            let _ = tx.send(AppEvent::apply(move |app| match result {
+                Ok(tracks) => {
+                    let count = tracks.len();
+                    app.state.tracks = tracks;
+                    app.state.tracks_total = count as u32;
+                    app.state.tracks_offset = count as u32;
+                    app.state.tracks_api_offset = count as u32;
+                    app.state.active_playlist_uri = Some("radio:recommendations".to_string());
+                    app.state.active_playlist_id = Some("radio:recommendations".to_string());
+                    app.state.track_sort_by = crate::ui::state::TrackSortBy::Default;
+                    app.state.rebuild_sort_indices();
+                    app.state.push_nav();
+                    app.state.active_content = crate::ui::ActiveContent::Tracks;
+                    app.state.search_results = None;
+                    app.state.focus = Focus::Tracks;
+                    app.state.status_msg = if count == 0 {
+                        Some(crate::ui::StatusMsg::info("No recommendations found"))
+                    } else {
+                        Some(crate::ui::StatusMsg::info(format!(
+                            "{count} similar tracks"
+                        )))
+                    };
+                }
+                Err(e) => {
+                    app.state.status_msg = Some(crate::ui::StatusMsg::error(format!(
+                        "Recommendations failed: {e}"
+                    )));
+                }
+            }));
+        });
     }
 
-    pub async fn reconnect_player(&mut self) {
+    pub fn reconnect_player(&mut self) {
         const MAX_RECONNECT_ATTEMPTS: u32 = 5;
 
         if self.player_mgr.session_reconnecting {
@@ -369,11 +423,19 @@ impl App {
                         MAX_RECONNECT_ATTEMPTS
                     ),
                 );
-                self.state.status_msg =
-                    Some("Connection lost - max retry attempts reached.".to_string());
+                self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                    "Connection lost - max retry attempts reached.".to_string(),
+                ));
                 self.player_mgr.session_reconnecting = false;
                 return;
             }
+        }
+
+        if let Some((_, since)) = self.player_mgr.pending_player_build {
+            if since.elapsed() < std::time::Duration::from_secs(30) {
+                return;
+            }
+            self.player_mgr.pending_player_build = None;
         }
 
         self.player_mgr.reconnect_attempts += 1;
@@ -392,10 +454,10 @@ impl App {
                 self.player_mgr.reconnect_attempts, MAX_RECONNECT_ATTEMPTS
             ),
         );
-        self.state.status_msg = Some(format!(
+        self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
             "Reconnecting ({}/{})...",
             self.player_mgr.reconnect_attempts, MAX_RECONNECT_ATTEMPTS
-        ));
+        )));
 
         if self.player_mgr.spotify_streaming_disabled {
             self.player_mgr.session_reconnecting = false;
@@ -405,115 +467,83 @@ impl App {
         let saved = self
             .player_mgr
             .take_restore_snapshot(self.state.playback.progress_ms);
+        self.player_mgr.pending_player_restore = saved;
 
         self.player_mgr.player = None;
         self.player_mgr.band_energies = None;
+        self.player_mgr.pending_player_build = Some((
+            crate::app::deferred::PlayerBuildKind::Reconnect,
+            Instant::now(),
+        ));
 
-        let token = self.spotify.get_access_token().await;
-
-        match NativePlayer::new(
-            token,
-            false,
-            self.audio.librespot_bitrate(),
-            self.audio.gapless,
-        )
-        .await
-        {
-            Ok(mut p) => {
-                match &saved {
-                    Some(r) => r.apply(&mut p),
-                    None => p.set_volume(50),
-                }
-                p.set_visualizer_enabled(self.state.show_visualizer);
-                self.player_mgr.band_energies = p.band_energies();
-                self.player_mgr.player = Some(Box::new(p));
-                self.state.status_msg = Some("Reconnected!".to_string());
-                info!("Librespot session reconnected successfully");
-                self.debug_overlay.log(
-                    crate::utils::debug_overlay::LogLevel::Api,
-                    "Librespot session reconnected successfully".to_string(),
-                );
-                self.player_mgr.reconnect_attempts = 0;
-                self.player_mgr.last_reconnect_attempt = None;
-                self.player_mgr.session_reconnecting = false;
-            }
-            Err(e) => {
-                self.player_mgr.pending_player_restore = saved;
-                let msg = e.to_string().to_lowercase();
-                if msg.contains("free") || msg.contains("premium") {
-                    warn!("Spotify free account — disabling streaming permanently");
-                    self.player_mgr
-                        .disable_streaming(&mut self.state, &self.debug_overlay);
-                    self.player_mgr.session_reconnecting = false;
-                } else if msg.contains("setup-spotify") || msg.contains("not initialized") {
-                    warn!("Streaming authentication missing — cannot reconnect: {e:#}");
-                    self.debug_overlay.log(
-                        crate::utils::debug_overlay::LogLevel::Api,
-                        format!("Reconnect aborted, streaming auth missing: {e:#}"),
-                    );
-                    self.state.status_msg = Some(
-                        "Spotify streaming is not authenticated. Run `isi-music setup-spotify`."
-                            .to_string(),
-                    );
-                    self.player_mgr.reconnect_attempts = 0;
-                    self.player_mgr.last_reconnect_attempt = None;
-                    self.player_mgr.session_reconnecting = false;
-                } else if msg.contains("401") || msg.contains("unauthorized") {
-                    warn!(
-                        "Reconnect failed with 401 - will retry ({}/{})",
-                        self.player_mgr.reconnect_attempts, MAX_RECONNECT_ATTEMPTS
-                    );
-                    self.state.status_msg = Some(format!(
-                        "Authorization expired, retrying ({}/{})",
-                        self.player_mgr.reconnect_attempts, MAX_RECONNECT_ATTEMPTS
-                    ));
-                } else {
-                    warn!("Reconnect failed: {e:#}");
-                    self.debug_overlay.log(
-                        crate::utils::debug_overlay::LogLevel::Api,
-                        format!("Reconnect failed: {e:#}"),
-                    );
-                    self.state.status_msg = Some(format!("Reconnect failed: {e}"));
-                }
-            }
-        }
+        let spotify = std::sync::Arc::clone(&self.spotify);
+        let bitrate = self.audio.librespot_bitrate();
+        let gapless = self.audio.gapless;
+        let tx = self.app_event_tx.clone();
+        tokio::spawn(async move {
+            use crate::app::deferred::PlayerBuildError;
+            let result = match spotify.get_access_token().await {
+                Ok(token) => tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    NativePlayer::new(token, false, bitrate, gapless),
+                )
+                .await
+                .map_err(|_| PlayerBuildError::Timeout("Spotify reconnect timed out".to_string()))
+                .and_then(|r| {
+                    r.map(|p| Box::new(p) as Box<dyn AudioPlayer>)
+                        .map_err(PlayerBuildError::from_anyhow)
+                }),
+                Err(e) => Err(PlayerBuildError::from_anyhow(
+                    e.context("Spotify token refresh failed"),
+                )),
+            };
+            let _ = tx.send(crate::app::deferred::AppEvent::PlayerBuilt {
+                kind: crate::app::deferred::PlayerBuildKind::Reconnect,
+                result,
+            });
+        });
     }
 
-    pub async fn verify_streaming_product(&mut self) {
+    pub fn verify_streaming_product(&mut self) {
         self.player_mgr.product_check_pending = false;
-        let product = tokio::time::timeout(
-            std::time::Duration::from_secs(8),
-            self.spotify.get_product(),
-        )
-        .await
-        .ok()
-        .and_then(|r| r.ok());
-        match product.as_deref() {
-            Some("free") | Some("open") => {
-                self.player_mgr
-                    .disable_streaming(&mut self.state, &self.debug_overlay);
-                self.sync_track_selection();
-                self.sync_queue_display();
-            }
-            Some(product) => {
-                info!(
-                    "Spotify product={product}: consecutive unavailable tracks were transient errors"
-                );
-                self.state.status_msg =
-                    Some("Streaming errors detected, reconnecting...".to_string());
-                if !self.player_mgr.session_reconnecting {
-                    self.player_mgr.session_reconnecting = true;
-                    self.reconnect_player().await;
+        let spotify = std::sync::Arc::clone(&self.spotify);
+        let tx = self.app_event_tx.clone();
+        tokio::spawn(async move {
+            let product =
+                tokio::time::timeout(std::time::Duration::from_secs(8), spotify.get_product())
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok());
+            let _ = tx.send(crate::app::deferred::AppEvent::apply(move |app| {
+                match product.as_deref() {
+                    Some("free") | Some("open") => {
+                        app.player_mgr
+                            .disable_streaming(&mut app.state, &app.debug_overlay);
+                        app.sync_track_selection();
+                        app.sync_queue_display();
+                    }
+                    Some(product) => {
+                        info!(
+                            "Spotify product={product}: consecutive unavailable tracks were transient errors"
+                        );
+                        app.state.status_msg = Some(crate::ui::StatusMsg::error(
+                            "Streaming errors detected, reconnecting...".to_string(),
+                        ));
+                        if !app.player_mgr.session_reconnecting {
+                            app.player_mgr.session_reconnecting = true;
+                            app.reconnect_player();
+                        }
+                    }
+                    None => {
+                        warn!("Spotify product check failed or timed out");
+                        if !app.player_mgr.session_reconnecting {
+                            app.player_mgr.session_reconnecting = true;
+                            app.reconnect_player();
+                        }
+                    }
                 }
-            }
-            None => {
-                warn!("Spotify product check failed or timed out");
-                if !self.player_mgr.session_reconnecting {
-                    self.player_mgr.session_reconnecting = true;
-                    self.reconnect_player().await;
-                }
-            }
-        }
+            }));
+        });
     }
 }
 

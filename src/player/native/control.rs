@@ -27,6 +27,7 @@ impl NativePlayer {
     pub fn toggle_shuffle(&mut self) {
         self.shuffle = !self.shuffle;
         self.play_history.clear();
+        self.preloaded_index = None;
     }
 
     pub fn cycle_repeat(&mut self) {
