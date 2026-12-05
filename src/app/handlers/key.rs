@@ -56,6 +56,28 @@ impl App {
             return Ok(());
         }
 
+        if self.state.help_open {
+            match code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') => {
+                    self.state.help_open = false;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.state.help_scroll = self.state.help_scroll.saturating_sub(1);
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.state.help_scroll = self.state.help_scroll.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    self.state.help_scroll = self.state.help_scroll.saturating_sub(10);
+                }
+                KeyCode::PageDown => {
+                    self.state.help_scroll = self.state.help_scroll.saturating_add(10);
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+
         if self.state.add_to_playlist_mode {
             self.handle_add_to_playlist_key(code, modifiers);
             return Ok(());

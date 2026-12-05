@@ -149,6 +149,8 @@ impl Ui {
             self.render_confirm(frame, state, area);
         } else if state.command_mode {
             self.render_command_palette(frame, state, area);
+        } else if state.help_open {
+            self.render_help_overlay(frame, state, area);
         } else if state.add_to_playlist_mode {
             self.render_add_to_playlist(frame, state, area);
         } else if state.search_results.is_some() {

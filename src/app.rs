@@ -920,6 +920,7 @@ impl App {
                 || self.state.search_active
                 || self.state.quick_search_active
                 || self.state.command_mode
+                || self.state.help_open
                 || self.state.add_to_playlist_mode
                 || self.state.confirm.is_some()
                 || self.settings_panel.as_ref().is_some_and(|p| p.visible)

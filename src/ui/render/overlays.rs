@@ -273,6 +273,38 @@ impl Ui {
 
         frame.render_stateful_widget(list, area, &mut list_state);
     }
+    pub fn render_help_overlay(&self, frame: &mut Frame, state: &mut UiState, area: Rect) {
+        let block = self.build_panel_block(UiWidget::MainContent, true, "Keybinds");
+
+        let mut lines: Vec<Line> = Vec::new();
+        for (cat, entries) in &state.help_lines {
+            lines.push(Line::from(Span::styled(
+                format!(" {cat}"),
+                Style::default()
+                    .fg(self.theme.accent_color)
+                    .add_modifier(Modifier::BOLD),
+            )));
+            for entry in entries {
+                lines.push(Line::from(vec![
+                    Span::raw("  "),
+                    Span::styled(entry.clone(), Style::default().fg(self.theme.text_primary)),
+                ]));
+            }
+            lines.push(Line::from(""));
+        }
+        lines.push(Line::from(Span::styled(
+            " j/k scroll - Esc/q/? close",
+            Style::default().fg(self.theme.text_secondary),
+        )));
+
+        let total = lines.len();
+        let view_h = area.height.saturating_sub(2) as usize;
+        let max_scroll = total.saturating_sub(view_h);
+        let scroll = state.help_scroll.min(max_scroll);
+        let visible: Vec<Line> = lines.into_iter().skip(scroll).collect();
+
+        frame.render_widget(Paragraph::new(visible).block(block), area);
+    }
 }
 
 fn count_headers_before(

@@ -326,26 +326,13 @@ impl App {
                 }
             }
             A::Help => {
-                let raw = self.keybinds.format_help_text();
-                let mut lines = Vec::new();
-                for (cat, entries) in &raw {
-                    lines.push(format!("#{}", cat));
-                    for entry in entries {
-                        lines.push(format!("  {}", entry));
-                    }
-                    lines.push(String::new());
+                if self.state.help_open {
+                    self.state.help_open = false;
+                    return;
                 }
-                if let Some(ref mut panel) = self.settings_panel {
-                    panel.set_help_text(lines);
-                    panel.focused_section = crate::ui::options::SettingsSection::Help;
-                    panel.selected_item = 0;
-                    if !panel.visible {
-                        panel.visible = true;
-                        self.state.status_msg = Some(crate::ui::StatusMsg::info(
-                            "Help — Settings panel".to_string(),
-                        ));
-                    }
-                }
+                self.state.help_lines = self.keybinds.format_help_text();
+                self.state.help_scroll = 0;
+                self.state.help_open = true;
             }
             A::ToggleCompact => {
                 self.state.compact_mode = !self.state.compact_mode;

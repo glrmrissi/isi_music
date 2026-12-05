@@ -1521,3 +1521,16 @@ async fn palette_escape_cancels() {
     assert!(!app.state.command_mode);
     assert!(app.state.command_buffer.is_empty());
 }
+
+#[tokio::test]
+async fn help_action_toggles_overlay() {
+    let mut app = App::new_for_test().await;
+    assert!(!app.state.help_open);
+
+    app.dispatch(Action::Help);
+    assert!(app.state.help_open);
+    assert!(!app.state.help_lines.is_empty());
+
+    app.dispatch(Action::Help);
+    assert!(!app.state.help_open);
+}
