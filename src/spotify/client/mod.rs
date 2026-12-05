@@ -53,40 +53,77 @@ pub(super) async fn spotify_rate_limit() {
 }
 
 const MAX_429_RETRIES: u32 = 3;
+const MAX_TRANSPORT_RETRIES: u32 = 2;
+const MAX_5XX_RETRIES: u32 = 2;
 
-pub(super) async fn send_with_retry(
+async fn send_with_retry_inner(
+    token: &str,
+    req_builder: &reqwest::RequestBuilder,
+) -> Result<reqwest::Response> {
+    let mut transport_attempts = 0u32;
+    let mut server_attempts = 0u32;
+    let mut rate_limit_attempts = 0u32;
+    loop {
+        let req = req_builder
+            .try_clone()
+            .ok_or_else(|| anyhow::anyhow!("Request cannot be retried"))?
+            .bearer_auth(token);
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                transport_attempts += 1;
+                if transport_attempts > MAX_TRANSPORT_RETRIES {
+                    return Err(e.into());
+                }
+                tracing::warn!(
+                    "Spotify request transport error: {e}; retrying ({transport_attempts}/{MAX_TRANSPORT_RETRIES})"
+                );
+                sleep(Duration::from_millis(250 * transport_attempts as u64)).await;
+                continue;
+            }
+        };
+        let status = resp.status();
+        if status.as_u16() == 429 {
+            rate_limit_attempts += 1;
+            if rate_limit_attempts >= MAX_429_RETRIES {
+                return Ok(resp);
+            }
+            let retry_after = resp
+                .headers()
+                .get("Retry-After")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(2);
+            tracing::warn!(
+                "Spotify 429 rate limited, retrying after {}s (attempt {}/{})",
+                retry_after,
+                rate_limit_attempts,
+                MAX_429_RETRIES
+            );
+            sleep(Duration::from_secs(retry_after.min(30))).await;
+            continue;
+        }
+        if status.is_server_error() {
+            server_attempts += 1;
+            if server_attempts > MAX_5XX_RETRIES {
+                return Ok(resp);
+            }
+            tracing::warn!(
+                "Spotify {status} server error, retrying ({server_attempts}/{MAX_5XX_RETRIES})"
+            );
+            sleep(Duration::from_millis(300 * server_attempts as u64)).await;
+            continue;
+        }
+        return Ok(resp);
+    }
+}
+
+/// Free-function variant for callers holding a bare token (like/unlike flows).
+pub(super) async fn send_with_retry_token(
     token: &str,
     req_builder: reqwest::RequestBuilder,
 ) -> Result<reqwest::Response> {
-    let mut attempt = 0u32;
-    loop {
-        let resp = req_builder
-            .try_clone()
-            .ok_or_else(|| anyhow::anyhow!("Request cannot be retried"))?
-            .bearer_auth(token)
-            .send()
-            .await?;
-        if resp.status().as_u16() != 429 {
-            return Ok(resp);
-        }
-        attempt += 1;
-        if attempt >= MAX_429_RETRIES {
-            return Ok(resp);
-        }
-        let retry_after = resp
-            .headers()
-            .get("Retry-After")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(2);
-        tracing::warn!(
-            "Spotify 429 rate limited, retrying after {}s (attempt {}/{})",
-            retry_after,
-            attempt,
-            MAX_429_RETRIES
-        );
-        sleep(Duration::from_secs(retry_after.min(30))).await;
-    }
+    send_with_retry_inner(token, &req_builder).await
 }
 
 pub struct SpotifyClient {
@@ -105,6 +142,33 @@ impl SpotifyClient {
         self.http.clone()
     }
 
+    /// Resolves the access token internally, applies transport/5xx/429
+    /// retries, and on a 401 forces one token refresh plus a single retry.
+    /// Refresh failures propagate as `Err` so a transient outage is never
+    /// reported as "not authenticated" or an empty result.
+    pub(super) async fn send_with_retry(
+        &self,
+        req_builder: reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response> {
+        let token = self
+            .get_access_token()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Not authenticated"))?;
+        let resp = send_with_retry_inner(&token, &req_builder).await?;
+        if resp.status().as_u16() != 401 {
+            return Ok(resp);
+        }
+        match self.token_manager.refresh_access_token().await {
+            Ok(new_token) => {
+                tracing::warn!("Spotify 401; retried once after token refresh");
+                send_with_retry_inner(&new_token, &req_builder).await
+            }
+            Err(e) => Err(anyhow::anyhow!(
+                "token refresh failed after Spotify 401: {e:#}"
+            )),
+        }
+    }
+
     pub async fn fetch_track_art_url(&self, track_uri: &str) -> Option<String> {
         if !self
             .authenticated
@@ -113,7 +177,9 @@ impl SpotifyClient {
             return None;
         }
         let track_id = track_uri.strip_prefix("spotify:track:")?;
-        let token = self.get_access_token().await?;
+        let Ok(Some(token)) = self.get_access_token().await else {
+            return None;
+        };
         let json: serde_json::Value = self
             .http
             .get(format!("https://api.spotify.com/v1/tracks/{track_id}"))
@@ -138,16 +204,12 @@ impl SpotifyClient {
         {
             anyhow::bail!("Not authenticated");
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
         spotify_rate_limit().await;
         let resp = self
-            .http
-            .get(format!("https://api.spotify.com/v1/tracks/{track_id}"))
-            .bearer_auth(&token)
-            .send()
+            .send_with_retry(
+                self.http
+                    .get(format!("https://api.spotify.com/v1/tracks/{track_id}")),
+            )
             .await?;
         if !resp.status().is_success() {
             anyhow::bail!("Spotify track fetch failed: {}", resp.status());
@@ -188,17 +250,13 @@ impl SpotifyClient {
 
     pub async fn check_uri_saved(&self, uri: &str) -> Result<bool> {
         spotify_rate_limit().await;
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token"))?;
-        let resp = send_with_retry(
-            &token,
-            self.http
-                .get("https://api.spotify.com/v1/me/library/contains")
-                .query(&[("uris", uri)]),
-        )
-        .await?;
+        let resp = self
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/me/library/contains")
+                    .query(&[("uris", uri)]),
+            )
+            .await?;
         let status = resp.status();
         let text = resp.text().await?;
         if status.is_success() {
@@ -210,11 +268,9 @@ impl SpotifyClient {
     }
 
     pub async fn get_product(&self) -> Result<String> {
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token"))?;
-        let resp = send_with_retry(&token, self.http.get("https://api.spotify.com/v1/me")).await?;
+        let resp = self
+            .send_with_retry(self.http.get("https://api.spotify.com/v1/me"))
+            .await?;
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
@@ -231,7 +287,7 @@ impl SpotifyClient {
 pub async fn remove_uri_http(http: &reqwest::Client, token: &str, uri: &str) -> Result<()> {
     spotify_rate_limit().await;
 
-    let resp = send_with_retry(
+    let resp = send_with_retry_token(
         token,
         http.delete("https://api.spotify.com/v1/me/library")
             .query(&[("uris", &uri)])
@@ -252,7 +308,7 @@ pub async fn remove_uri_http(http: &reqwest::Client, token: &str, uri: &str) -> 
 pub async fn save_uri_http(http: &reqwest::Client, token: &str, uri: &str) -> Result<()> {
     spotify_rate_limit().await;
 
-    let resp = send_with_retry(
+    let resp = send_with_retry_token(
         token,
         http.put("https://api.spotify.com/v1/me/library")
             .query(&[("uris", &uri)])

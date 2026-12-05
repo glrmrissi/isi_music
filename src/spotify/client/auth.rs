@@ -83,12 +83,14 @@ impl SpotifyClient {
         })
     }
 
-    pub async fn get_access_token(&self) -> Option<String> {
+    /// Returns the access token, `Ok(None)` when genuinely unauthenticated,
+    /// or `Err` when a refresh was attempted and failed.
+    pub async fn get_access_token(&self) -> Result<Option<String>> {
         if !self
             .authenticated
             .load(std::sync::atomic::Ordering::Relaxed)
         {
-            return None;
+            return Ok(None);
         }
         self.token_manager.get_access_token().await
     }

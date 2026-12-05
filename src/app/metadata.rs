@@ -88,6 +88,100 @@ pub fn sanitize_control_chars(s: &str) -> std::borrow::Cow<'_, str> {
     )
 }
 
+/// Like `sanitize_control_chars` but strips tab and newline too, for
+/// single-line cells (lists, daemon line protocol) where they corrupt layout.
+pub fn sanitize_inline(s: &str) -> std::borrow::Cow<'_, str> {
+    let needs_sanitize = s.chars().any(|c| {
+        let code = c as u32;
+        code < 0x20 || code == 0x7F || (0x80..0xA0).contains(&code)
+    });
+    if !needs_sanitize {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    std::borrow::Cow::Owned(
+        s.chars()
+            .filter(|c| {
+                let code = *c as u32;
+                code >= 0x20 && code != 0x7F && !(0x80..0xA0).contains(&code)
+            })
+            .collect(),
+    )
+}
+
+pub fn sanitize_track(t: &mut crate::spotify::TrackSummary) {
+    t.name = sanitize_inline(&t.name).into_owned();
+    t.artist = sanitize_inline(&t.artist).into_owned();
+    t.album = sanitize_inline(&t.album).into_owned();
+}
+
+pub fn sanitize_tracks(v: &mut [crate::spotify::TrackSummary]) {
+    v.iter_mut().for_each(sanitize_track);
+}
+
+pub fn sanitize_track_vec(
+    mut v: Vec<crate::spotify::TrackSummary>,
+) -> Vec<crate::spotify::TrackSummary> {
+    sanitize_tracks(&mut v);
+    v
+}
+
+pub fn sanitize_album_vec(
+    mut v: Vec<crate::spotify::AlbumSummary>,
+) -> Vec<crate::spotify::AlbumSummary> {
+    sanitize_albums(&mut v);
+    v
+}
+
+pub fn sanitize_show_vec(
+    mut v: Vec<crate::spotify::ShowSummary>,
+) -> Vec<crate::spotify::ShowSummary> {
+    sanitize_shows(&mut v);
+    v
+}
+
+pub fn sanitize_playlist(p: &mut crate::spotify::PlaylistSummary) {
+    p.name = sanitize_inline(&p.name).into_owned();
+}
+
+pub fn sanitize_playlists(v: &mut [crate::spotify::PlaylistSummary]) {
+    v.iter_mut().for_each(sanitize_playlist);
+}
+
+pub fn sanitize_album(a: &mut crate::spotify::AlbumSummary) {
+    a.name = sanitize_inline(&a.name).into_owned();
+    a.artist = sanitize_inline(&a.artist).into_owned();
+}
+
+pub fn sanitize_albums(v: &mut [crate::spotify::AlbumSummary]) {
+    v.iter_mut().for_each(sanitize_album);
+}
+
+pub fn sanitize_artist(a: &mut crate::spotify::ArtistSummary) {
+    a.name = sanitize_inline(&a.name).into_owned();
+}
+
+pub fn sanitize_artists(v: &mut [crate::spotify::ArtistSummary]) {
+    v.iter_mut().for_each(sanitize_artist);
+}
+
+pub fn sanitize_show(s: &mut crate::spotify::ShowSummary) {
+    s.name = sanitize_inline(&s.name).into_owned();
+    s.publisher = sanitize_inline(&s.publisher).into_owned();
+}
+
+pub fn sanitize_shows(v: &mut [crate::spotify::ShowSummary]) {
+    v.iter_mut().for_each(sanitize_show);
+}
+
+pub fn sanitize_search_results(r: &mut crate::spotify::FullSearchResults) {
+    sanitize_tracks(&mut r.tracks);
+    sanitize_tracks(&mut r.episodes);
+    sanitize_artists(&mut r.artists);
+    sanitize_albums(&mut r.albums);
+    sanitize_playlists(&mut r.playlists);
+    sanitize_shows(&mut r.shows);
+}
+
 pub fn read_audio_metadata(path: &Path) -> AudioMetadata {
     let fallback_name = path
         .file_stem()

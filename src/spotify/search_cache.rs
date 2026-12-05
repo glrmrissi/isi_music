@@ -20,34 +20,68 @@ pub(super) struct SearchCache {
 }
 
 impl SearchCache {
+    const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS search_cache (
+        key      TEXT PRIMARY KEY,
+        data     TEXT NOT NULL,
+        saved_at INTEGER NOT NULL
+    );";
+
+    fn open_disk_db(db_path: &std::path::Path) -> anyhow::Result<rusqlite::Connection> {
+        let conn = rusqlite::Connection::open(db_path).context("failed to open search cache db")?;
+        conn.execute_batch(
+            "PRAGMA busy_timeout=5000;
+             PRAGMA journal_mode=WAL;
+             PRAGMA wal_autocheckpoint=1000;",
+        )
+        .and_then(|_| conn.execute_batch(Self::SCHEMA))
+        .context("failed to init search cache schema")?;
+        Ok(conn)
+    }
+
+    fn is_db_corruption(err: &anyhow::Error) -> bool {
+        err.chain().any(|cause| {
+            matches!(
+                cause.downcast_ref::<rusqlite::Error>(),
+                Some(rusqlite::Error::SqliteFailure(f, _))
+                    if matches!(f.extended_code & 0xFF, 11 | 26)
+            )
+        })
+    }
+
     pub(super) fn new(ttl_seconds: u64, enabled: bool) -> anyhow::Result<Self> {
         let ttl = Duration::from_secs(ttl_seconds);
 
         let conn = if cfg!(test) || !enabled {
-            rusqlite::Connection::open_in_memory()
+            let conn =
+                rusqlite::Connection::open_in_memory().context("failed to open search cache db")?;
+            conn.execute_batch(Self::SCHEMA)
+                .context("failed to init search cache schema")?;
+            conn
         } else {
-            let db_path = crate::config::get_local_db_path();
-            rusqlite::Connection::open(&db_path)
-        }
-        .context("failed to open search cache db")?;
-
-        let init_sql = if cfg!(test) {
-            "CREATE TABLE IF NOT EXISTS search_cache (
-                 key      TEXT PRIMARY KEY,
-                 data     TEXT NOT NULL,
-                 saved_at INTEGER NOT NULL
-             );"
-        } else {
-            "PRAGMA journal_mode=WAL;
-             PRAGMA wal_autocheckpoint=1000;
-             CREATE TABLE IF NOT EXISTS search_cache (
-                 key      TEXT PRIMARY KEY,
-                 data     TEXT NOT NULL,
-                 saved_at INTEGER NOT NULL
-             );"
+            let db_path = std::path::PathBuf::from(crate::config::get_local_db_path());
+            match Self::open_disk_db(&db_path) {
+                Ok(conn) => conn,
+                Err(first) => {
+                    if !Self::is_db_corruption(&first) {
+                        return Err(first);
+                    }
+                    warn!(
+                        "Search cache db at {} is corrupt ({first:#}); moving aside and recreating",
+                        db_path.display()
+                    );
+                    let _ = std::fs::rename(&db_path, db_path.with_extension("db.corrupt"));
+                    for suffix in ["-wal", "-shm"] {
+                        let mut side = db_path.clone().into_os_string();
+                        side.push(suffix);
+                        let mut target = side.clone();
+                        target.push(".corrupt");
+                        let _ = std::fs::rename(&side, target);
+                    }
+                    Self::open_disk_db(&db_path)
+                        .context("failed to open search cache db after recovery")?
+                }
+            }
         };
-        conn.execute_batch(init_sql)
-            .context("failed to init search cache schema")?;
 
         let preloaded = Self::load_from_db_sync(&conn, ttl).unwrap_or_else(|e| {
             warn!("Search cache: could not load from disk: {e}");

@@ -48,11 +48,6 @@ impl SpotifyClient {
         seed_uris: &[String],
         limit: u8,
     ) -> Result<Vec<TrackSummary>> {
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         // Split seeds into track IDs and artist IDs (max 5 total)
         let mut seed_track_ids: Vec<&str> = Vec::new();
         let mut seed_artist_ids: Vec<&str> = Vec::new();
@@ -91,11 +86,11 @@ impl SpotifyClient {
 
         super::spotify_rate_limit().await;
         let resp = self
-            .http
-            .get("https://api.spotify.com/v1/recommendations")
-            .bearer_auth(&token)
-            .query(&query)
-            .send()
+            .send_with_retry(
+                self.http
+                    .get("https://api.spotify.com/v1/recommendations")
+                    .query(&query),
+            )
             .await?;
 
         let status = resp.status();
@@ -146,7 +141,17 @@ impl SpotifyClient {
             tracks.len()
         );
 
-        Ok(tracks)
+        Ok(crate::app::metadata::sanitize_track_vec(tracks))
+    }
+
+    async fn get_json(&self, req: reqwest::RequestBuilder) -> Result<serde_json::Value> {
+        let resp = self.send_with_retry(req).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            anyhow::bail!("Spotify {status}: {body}");
+        }
+        Ok(resp.json().await?)
     }
 
     /// Custom heuristic recommendation logic (fallback).
@@ -162,43 +167,43 @@ impl SpotifyClient {
         {
             return Ok(Vec::new());
         }
-        let token = self
-            .get_access_token()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("No access token available"))?;
-
         let mut seed_artists: Vec<(String, String)> = Vec::new();
+        let mut any_ok = false;
+        let mut last_error: Option<anyhow::Error> = None;
 
         for uri in seed_uris {
             if let Some(id) = uri.strip_prefix("spotify:artist:") {
                 if !seed_artists.iter().any(|(i, _)| i == id) {
                     seed_artists.push((id.to_string(), String::new()));
                 }
-            } else if let Some(track_id) = uri.strip_prefix("spotify:track:")
-                && let Ok(resp) = super::send_with_retry(
-                    &token,
-                    self.http
-                        .get(format!("https://api.spotify.com/v1/tracks/{track_id}")),
-                )
-                .await
-                && let Ok(json) = resp.json::<serde_json::Value>().await
-                && let (Some(a_id), Some(a_name)) = (
-                    json["artists"]
-                        .as_array()
-                        .and_then(|a| a.first())
-                        .and_then(|a| a["id"].as_str()),
-                    json["artists"]
-                        .as_array()
-                        .and_then(|a| a.first())
-                        .and_then(|a| a["name"].as_str()),
-                )
-                && !seed_artists.iter().any(|(i, _)| i == a_id)
-            {
-                seed_artists.push((a_id.to_string(), a_name.to_string()));
+            } else if let Some(track_id) = uri.strip_prefix("spotify:track:") {
+                match self
+                    .get_json(
+                        self.http
+                            .get(format!("https://api.spotify.com/v1/tracks/{track_id}")),
+                    )
+                    .await
+                {
+                    Ok(json) => {
+                        any_ok = true;
+                        let first_artist = json["artists"].as_array().and_then(|a| a.first());
+                        if let (Some(a_id), Some(a_name)) = (
+                            first_artist.and_then(|a| a["id"].as_str()),
+                            first_artist.and_then(|a| a["name"].as_str()),
+                        ) && !seed_artists.iter().any(|(i, _)| i == a_id)
+                        {
+                            seed_artists.push((a_id.to_string(), a_name.to_string()));
+                        }
+                    }
+                    Err(e) => last_error = Some(e),
+                }
             }
         }
 
         if seed_artists.is_empty() {
+            if !any_ok && let Some(e) = last_error {
+                return Err(e.context("recommendation seed lookup failed"));
+            }
             return Ok(vec![]);
         }
 
@@ -212,64 +217,71 @@ impl SpotifyClient {
                 ("include_groups", "album,single"),
                 ("market", "from_token"),
             ];
-            if let Ok(resp) = super::send_with_retry(
-                &token,
-                self.http
-                    .get(format!(
-                        "https://api.spotify.com/v1/artists/{artist_id}/albums"
-                    ))
-                    .query(&album_query),
-            )
-            .await
-                && let Ok(json) = resp.json::<serde_json::Value>().await
+            match self
+                .get_json(
+                    self.http
+                        .get(format!(
+                            "https://api.spotify.com/v1/artists/{artist_id}/albums"
+                        ))
+                        .query(&album_query),
+                )
+                .await
             {
-                let album_ids: Vec<String> = json["items"]
-                    .as_array()
-                    .unwrap_or(&vec![])
-                    .iter()
-                    .filter_map(|a| a["id"].as_str())
-                    .take(4)
-                    .map(|s| s.to_string())
-                    .collect();
+                Ok(json) => {
+                    any_ok = true;
+                    let album_ids: Vec<String> = json["items"]
+                        .as_array()
+                        .unwrap_or(&vec![])
+                        .iter()
+                        .filter_map(|a| a["id"].as_str())
+                        .take(4)
+                        .map(|s| s.to_string())
+                        .collect();
 
-                for album_id in &album_ids {
-                    let track_query: Vec<(&str, &str)> =
-                        vec![("limit", "10"), ("market", "from_token")];
-                    if let Ok(resp2) = super::send_with_retry(
-                        &token,
-                        self.http
-                            .get(format!(
-                                "https://api.spotify.com/v1/albums/{album_id}/tracks"
-                            ))
-                            .query(&track_query),
-                    )
-                    .await
-                        && let Ok(json2) = resp2.json::<serde_json::Value>().await
-                        && let Some(items) = json2["items"].as_array()
-                    {
-                        for track in items {
-                            if let Some(artists) = track["artists"].as_array() {
-                                for a in artists {
-                                    if let Some(name) = a["name"].as_str() {
-                                        let is_seed = seed_artist_names
-                                            .iter()
-                                            .any(|n| n.eq_ignore_ascii_case(name));
-                                        if !is_seed
-                                            && !featured_artists
-                                                .iter()
-                                                .any(|n| n.eq_ignore_ascii_case(name))
-                                        {
-                                            featured_artists.push(name.to_string());
+                    for album_id in &album_ids {
+                        let track_query: Vec<(&str, &str)> =
+                            vec![("limit", "10"), ("market", "from_token")];
+                        match self
+                            .get_json(
+                                self.http
+                                    .get(format!(
+                                        "https://api.spotify.com/v1/albums/{album_id}/tracks"
+                                    ))
+                                    .query(&track_query),
+                            )
+                            .await
+                        {
+                            Ok(json2) => {
+                                any_ok = true;
+                                if let Some(items) = json2["items"].as_array() {
+                                    for track in items {
+                                        if let Some(artists) = track["artists"].as_array() {
+                                            for a in artists {
+                                                if let Some(name) = a["name"].as_str() {
+                                                    let is_seed = seed_artist_names
+                                                        .iter()
+                                                        .any(|n| n.eq_ignore_ascii_case(name));
+                                                    if !is_seed
+                                                        && !featured_artists
+                                                            .iter()
+                                                            .any(|n| n.eq_ignore_ascii_case(name))
+                                                    {
+                                                        featured_artists.push(name.to_string());
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
+                            Err(e) => last_error = Some(e),
+                        }
+                        if featured_artists.len() >= 10 {
+                            break;
                         }
                     }
-                    if featured_artists.len() >= 10 {
-                        break;
-                    }
                 }
+                Err(e) => last_error = Some(e),
             }
             if featured_artists.len() >= 10 {
                 break;
@@ -278,10 +290,16 @@ impl SpotifyClient {
 
         let mut pool: Vec<TrackSummary> = Vec::new();
         use rand::Rng;
-        let mut rng = rand::thread_rng();
+        let offsets: Vec<u32> = {
+            let mut rng = rand::thread_rng();
+            featured_artists
+                .iter()
+                .take(8)
+                .map(|_| rng.gen_range(0..20))
+                .collect()
+        };
 
-        for artist_name in featured_artists.iter().take(8) {
-            let offset: u32 = rng.gen_range(0..20);
+        for (artist_name, offset) in featured_artists.iter().take(8).zip(offsets) {
             let query = format!("artist:\"{}\"", artist_name);
             let offset_str = offset.to_string();
             let search_query: Vec<(&str, &str)> = vec![
@@ -291,63 +309,78 @@ impl SpotifyClient {
                 ("offset", offset_str.as_str()),
                 ("market", "from_token"),
             ];
-            if let Ok(resp) = super::send_with_retry(
-                &token,
-                self.http
-                    .get("https://api.spotify.com/v1/search")
-                    .query(&search_query),
-            )
-            .await
-                && let Ok(json) = resp.json::<serde_json::Value>().await
-                && let Some(tracks) = json["tracks"]["items"].as_array()
+            match self
+                .get_json(
+                    self.http
+                        .get("https://api.spotify.com/v1/search")
+                        .query(&search_query),
+                )
+                .await
             {
-                for t in tracks {
-                    let t_artist = t["artists"]
-                        .as_array()
-                        .and_then(|a| a.first())
-                        .and_then(|a| a["name"].as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    if seed_artist_names
-                        .iter()
-                        .any(|n| n.eq_ignore_ascii_case(&t_artist))
-                    {
-                        continue;
-                    }
-                    let name = t["name"].as_str().unwrap_or("Unknown").to_string();
-                    let artist = t["artists"]
-                        .as_array()
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|x| x["name"].as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        })
-                        .unwrap_or_default();
-                    let uri = t["uri"].as_str().unwrap_or_default().to_string();
-                    if !uri.is_empty() {
-                        pool.push(TrackSummary {
-                            name,
-                            artist,
-                            album: t["album"]["name"].as_str().unwrap_or_default().to_string(),
-                            duration_ms: t["duration_ms"].as_u64().unwrap_or(0),
-                            uri,
-                            cover_path: None,
-                            added_at: None,
-                        });
+                Ok(json) => {
+                    any_ok = true;
+                    if let Some(tracks) = json["tracks"]["items"].as_array() {
+                        for t in tracks {
+                            let t_artist = t["artists"]
+                                .as_array()
+                                .and_then(|a| a.first())
+                                .and_then(|a| a["name"].as_str())
+                                .unwrap_or("")
+                                .to_string();
+                            if seed_artist_names
+                                .iter()
+                                .any(|n| n.eq_ignore_ascii_case(&t_artist))
+                            {
+                                continue;
+                            }
+                            let name = t["name"].as_str().unwrap_or("Unknown").to_string();
+                            let artist = t["artists"]
+                                .as_array()
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|x| x["name"].as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                })
+                                .unwrap_or_default();
+                            let uri = t["uri"].as_str().unwrap_or_default().to_string();
+                            if !uri.is_empty() {
+                                pool.push(TrackSummary {
+                                    name,
+                                    artist,
+                                    album: t["album"]["name"]
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_string(),
+                                    duration_ms: t["duration_ms"].as_u64().unwrap_or(0),
+                                    uri,
+                                    cover_path: None,
+                                    added_at: None,
+                                });
+                            }
+                        }
                     }
                 }
+                Err(e) => last_error = Some(e),
             }
             if pool.len() >= (limit as usize * 2) {
                 break;
             }
         }
 
+        if !any_ok && let Some(e) = last_error {
+            return Err(e.context("recommendation fallback: all Spotify requests failed"));
+        }
+
+        use rand::SeedableRng;
+        use rand::rngs::StdRng;
         use rand::seq::SliceRandom;
-        pool.shuffle(&mut rand::thread_rng());
+        let mut shuffle_rng =
+            StdRng::from_rng(rand::thread_rng()).unwrap_or_else(|_| StdRng::from_entropy());
+        pool.shuffle(&mut shuffle_rng);
         pool.truncate(limit as usize);
 
         info!("Generated {} manual recommendations", pool.len());
-        Ok(pool)
+        Ok(crate::app::metadata::sanitize_track_vec(pool))
     }
 }

@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use sha2::{Digest, Sha256};
-use std::io::Write as _;
+use std::io::{IsTerminal as _, Write as _};
 use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -199,21 +199,28 @@ const OAUTH_RESPONSE: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n
 
 /// Console-free OAuth wait for the TUI: no prints, no stdin, no ctrl_c hook.
 /// Times out after 5 minutes waiting for the browser callback.
+/// When the browser cannot be opened the authorize URL is forwarded on
+/// `manual_url_tx` so the UI can show it as the user's only path to auth.
 async fn run_oauth_flow_tui(
     authorize_url: &str,
     expected_state: &str,
     callback_port: u16,
+    manual_url_tx: Option<&tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> Result<String> {
     let listener = bind_oauth_listener(callback_port).await?;
 
     if open_browser(authorize_url) {
         tracing::info!("Spotify OAuth: opened authorization page in the browser");
     } else {
-        // The URL embeds the CSRF `state`, so it is only logged when it is
+        // The URL embeds the CSRF `state`, so it is only surfaced when it is
         // the user's sole path to authorize.
-        tracing::warn!(
-            "Spotify OAuth: could not open the browser; authorize manually: {authorize_url}"
-        );
+        if let Some(tx) = manual_url_tx {
+            let _ = tx.send(authorize_url.to_string());
+        } else {
+            tracing::warn!(
+                "Spotify OAuth: could not open the browser; authorize manually: {authorize_url}"
+            );
+        }
     }
 
     let accept = async {
@@ -241,6 +248,9 @@ async fn run_oauth_flow(
     expected_state: &str,
     callback_port: u16,
 ) -> Result<String> {
+    if !std::io::stdout().is_terminal() {
+        bail!("Console OAuth requires an interactive terminal");
+    }
     let listener = bind_oauth_listener(callback_port).await?;
 
     let _ = open_browser(authorize_url);
@@ -252,29 +262,35 @@ async fn run_oauth_flow(
     let ctrl_c = tokio::signal::ctrl_c();
     tokio::pin!(ctrl_c);
 
-    loop {
-        let (mut stream, _) = tokio::select! {
-            _ = &mut ctrl_c => bail!("Authentication cancelled by user"),
-            result = listener.accept() => result?,
-        };
+    let accept = async {
+        loop {
+            let (mut stream, _) = tokio::select! {
+                _ = &mut ctrl_c => bail!("Authentication cancelled by user"),
+                result = listener.accept() => result?,
+            };
 
-        let mut buf = vec![0u8; 4096];
-        let n = tokio::select! {
-            _ = &mut ctrl_c => bail!("Authentication cancelled by user"),
-            result = stream.read(&mut buf) => result?,
-        };
-        let request = String::from_utf8_lossy(&buf[..n]);
+            let mut buf = vec![0u8; 4096];
+            let n = tokio::select! {
+                _ = &mut ctrl_c => bail!("Authentication cancelled by user"),
+                result = stream.read(&mut buf) => result?,
+            };
+            let request = String::from_utf8_lossy(&buf[..n]);
 
-        tokio::select! {
-            _ = &mut ctrl_c => bail!("Authentication cancelled by user"),
-            result = stream.write_all(OAUTH_RESPONSE.as_bytes()) => result?,
+            tokio::select! {
+                _ = &mut ctrl_c => bail!("Authentication cancelled by user"),
+                result = stream.write_all(OAUTH_RESPONSE.as_bytes()) => result?,
+            }
+
+            match extract_code_from_request(&request, expected_state) {
+                Ok(code) => return Ok(code),
+                Err(_) => continue,
+            }
         }
+    };
 
-        match extract_code_from_request(&request, expected_state) {
-            Ok(code) => return Ok(code),
-            Err(_) => continue,
-        }
-    }
+    tokio::time::timeout(Duration::from_secs(300), accept)
+        .await
+        .map_err(|_| anyhow::anyhow!("timed out waiting for Spotify authorization"))?
 }
 
 /// Try to find which process owns a given TCP port.
@@ -356,7 +372,10 @@ impl SpotifyAuth {
 
     /// Console-free OAuth for the TUI: no prints, no stdin retry, no ctrl_c
     /// cancellation. Errors (including port-in-use) are returned to the caller.
-    pub async fn authenticate_with_client_id_tui(client_id: &str) -> Result<(String, String, u64)> {
+    pub async fn authenticate_with_client_id_tui(
+        client_id: &str,
+        manual_url_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    ) -> Result<(String, String, u64)> {
         let (redirect_uri, callback_port) = if client_id == config::OFFICIAL_CLIENT_ID {
             (config::OFFICIAL_REDIRECT_URI, 8898)
         } else {
@@ -368,7 +387,7 @@ impl SpotifyAuth {
         let state = generate_code_verifier();
 
         let url = build_authorize_url(client_id, &challenge, redirect_uri, &state);
-        let code = run_oauth_flow_tui(&url, &state, callback_port).await?;
+        let code = run_oauth_flow_tui(&url, &state, callback_port, manual_url_tx.as_ref()).await?;
         exchange_code(&code, &verifier, client_id, redirect_uri).await
     }
 
