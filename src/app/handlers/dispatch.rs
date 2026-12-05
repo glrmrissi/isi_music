@@ -14,6 +14,10 @@ impl App {
                 if let Some(player) = &mut self.player_mgr.player {
                     player.volume_up();
                     self.state.playback.volume = player.volume();
+                    self.state.osd = Some(crate::ui::Osd::new(
+                        format!("Volume {}%", self.state.playback.volume),
+                        None,
+                    ));
                 } else {
                     self.no_player_status();
                 }
@@ -23,6 +27,10 @@ impl App {
                 if let Some(player) = &mut self.player_mgr.player {
                     player.volume_down();
                     self.state.playback.volume = player.volume();
+                    self.state.osd = Some(crate::ui::Osd::new(
+                        format!("Volume {}%", self.state.playback.volume),
+                        None,
+                    ));
                 } else {
                     self.no_player_status();
                 }

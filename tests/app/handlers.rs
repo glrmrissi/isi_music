@@ -1534,3 +1534,19 @@ async fn help_action_toggles_overlay() {
     app.dispatch(Action::Help);
     assert!(!app.state.help_open);
 }
+
+#[tokio::test]
+async fn volume_up_sets_osd() {
+    let mut app = App::new_for_test().await;
+    let mock = MockPlayer::new(
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    app.player_mgr.player = Some(Box::new(mock));
+
+    app.dispatch(Action::VolumeUp);
+
+    let osd = app.state.osd.as_ref().expect("osd should be set");
+    assert!(osd.text.starts_with("Volume"));
+    assert!(!osd.is_expired());
+}

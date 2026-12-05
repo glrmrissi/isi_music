@@ -921,6 +921,7 @@ impl App {
                 || self.state.quick_search_active
                 || self.state.command_mode
                 || self.state.help_open
+                || self.state.osd.is_some()
                 || self.state.add_to_playlist_mode
                 || self.state.confirm.is_some()
                 || self.settings_panel.as_ref().is_some_and(|p| p.visible)
@@ -995,6 +996,10 @@ impl App {
 
             self.player_mgr.interpolate_progress(&mut self.state);
             if self.state.expire_status() {
+                self.needs_redraw = true;
+            }
+            if self.state.osd.as_ref().is_some_and(|o| o.is_expired()) {
+                self.state.osd = None;
                 self.needs_redraw = true;
             }
 

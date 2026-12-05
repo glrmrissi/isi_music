@@ -10,6 +10,14 @@ impl App {
     pub fn on_track_started(&mut self) {
         self.integrations.reset_scrobble();
 
+        self.state.osd = Some(crate::ui::Osd::new(
+            self.state.playback.title.clone(),
+            Some(format!(
+                "{} - {}",
+                self.state.playback.artist, self.state.playback.album
+            )),
+        ));
+
         self.integrations
             .set_track_start(crate::app::metadata::unix_now());
 

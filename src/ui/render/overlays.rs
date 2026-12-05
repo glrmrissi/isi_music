@@ -273,6 +273,7 @@ impl Ui {
 
         frame.render_stateful_widget(list, area, &mut list_state);
     }
+
     pub fn render_help_overlay(&self, frame: &mut Frame, state: &mut UiState, area: Rect) {
         let block = self.build_panel_block(UiWidget::MainContent, true, "Keybinds");
 
@@ -304,6 +305,50 @@ impl Ui {
         let visible: Vec<Line> = lines.into_iter().skip(scroll).collect();
 
         frame.render_widget(Paragraph::new(visible).block(block), area);
+    }
+
+    pub fn render_osd(&self, frame: &mut Frame, state: &UiState, area: Rect) {
+        let Some(osd) = &state.osd else {
+            return;
+        };
+        let text_w = osd
+            .detail
+            .as_ref()
+            .map(|d| d.chars().count())
+            .unwrap_or(0)
+            .max(osd.text.chars().count()) as u16;
+        let width = (text_w + 4).clamp(14, 50).min(area.width);
+        let height = if osd.detail.is_some() { 4 } else { 3 };
+        if area.width < width + 2 || area.height < height + 2 {
+            return;
+        }
+        let rect = Rect {
+            x: area.x + area.width - width - 2,
+            y: area.y + 1,
+            width,
+            height,
+        };
+
+        frame.render_widget(ratatui::widgets::Clear, rect);
+        let block = ratatui::widgets::Block::default()
+            .borders(ratatui::widgets::Borders::ALL)
+            .border_style(Style::default().fg(self.theme.accent_color))
+            .style(Style::default().bg(self.theme.background));
+
+        let mut lines = vec![Line::from(Span::styled(
+            format!(" {}", osd.text),
+            Style::default()
+                .fg(self.theme.text_primary)
+                .add_modifier(Modifier::BOLD),
+        ))];
+        if let Some(detail) = &osd.detail {
+            lines.push(Line::from(Span::styled(
+                format!(" {detail}"),
+                Style::default().fg(self.theme.text_secondary),
+            )));
+        }
+
+        frame.render_widget(Paragraph::new(lines).block(block), rect);
     }
 }
 

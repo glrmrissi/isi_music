@@ -12,7 +12,7 @@ pub use options::SettingsPanel;
 pub use playback::PlaybackState;
 pub use search::{PodcastSelection, SearchResults};
 pub use state::{
-    ActiveContent, AddToPlaylistEntry, CompactItem, ConfirmAction, ConfirmDialog, Focus,
+    ActiveContent, AddToPlaylistEntry, CompactItem, ConfirmAction, ConfirmDialog, Focus, Osd,
     SearchPanel, StatusLevel, StatusMsg, UiState,
 };
 
@@ -265,6 +265,7 @@ impl Ui {
             self.render_recursive(frame, state, root_area, &layout_tree);
         }
 
+        self.render_osd(frame, state, area);
         self.debug_overlay.render(frame, area);
     }
 }

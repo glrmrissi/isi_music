@@ -107,6 +107,27 @@ impl StatusMsg {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct Osd {
+    pub text: String,
+    pub detail: Option<String>,
+    pub created: std::time::Instant,
+}
+
+impl Osd {
+    pub fn new(text: impl Into<String>, detail: Option<String>) -> Self {
+        Self {
+            text: text.into(),
+            detail,
+            created: std::time::Instant::now(),
+        }
+    }
+
+    pub fn is_expired(&self) -> bool {
+        self.created.elapsed() > std::time::Duration::from_secs(2)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ConfirmAction {
     DeletePlaylist,
@@ -280,6 +301,7 @@ pub struct UiState {
     pub help_open: bool,
     pub help_scroll: usize,
     pub help_lines: Vec<(String, Vec<String>)>,
+    pub osd: Option<Osd>,
     pub loading: bool,
     pub confirm: Option<ConfirmDialog>,
     pub lastfm_connected: bool,
@@ -371,6 +393,7 @@ impl UiState {
             help_open: false,
             help_scroll: 0,
             help_lines: Vec::new(),
+            osd: None,
             loading: false,
             confirm: None,
             lastfm_connected: false,
