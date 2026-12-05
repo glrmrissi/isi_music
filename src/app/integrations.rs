@@ -410,7 +410,9 @@ impl IntegrationManager {
             Self::clear_legacy_lastfm_config();
             state.lastfm_connected = false;
             state.lastfm_pending = false;
-            state.status_msg = Some("Last.fm scrobbling disconnected".to_string());
+            state.status_msg = Some(crate::ui::StatusMsg::info(
+                "Last.fm scrobbling disconnected".to_string(),
+            ));
             return;
         }
 
@@ -423,13 +425,16 @@ impl IntegrationManager {
                 h.abort();
             }
             state.lastfm_pending = false;
-            state.status_msg =
-                Some("Last.fm authorization cancelled; press Enter to start over".to_string());
+            state.status_msg = Some(crate::ui::StatusMsg::info(
+                "Last.fm authorization cancelled; press Enter to start over".to_string(),
+            ));
             return;
         }
 
         if self.lastfm_busy {
-            state.status_msg = Some("Last.fm request already in progress...".to_string());
+            state.status_msg = Some(crate::ui::StatusMsg::info(
+                "Last.fm request already in progress...".to_string(),
+            ));
             return;
         }
 
@@ -439,7 +444,9 @@ impl IntegrationManager {
             h.abort();
         }
         self.lastfm_busy = true;
-        state.status_msg = Some("Requesting Last.fm auth token...".to_string());
+        state.status_msg = Some(crate::ui::StatusMsg::action(
+            "Requesting Last.fm auth token...".to_string(),
+        ));
         let tx = self.lastfm_tx.clone();
         tokio::spawn(async move {
             let ev = match LastfmClient::get_auth_token(&get_api_key()).await {
@@ -476,11 +483,12 @@ impl IntegrationManager {
                     self.pending_lastfm_token = Some(token.clone());
                     state.lastfm_pending = true;
                     self.lastfm_busy = false;
-                    state.status_msg = Some(if open::that(&url).is_ok() {
-                        "Authorize isi-music on the Last.fm page that just opened".to_string()
-                    } else {
-                        format!("Open this URL to authorize Last.fm: {url}")
-                    });
+                    state.status_msg =
+                        Some(crate::ui::StatusMsg::action(if open::that(&url).is_ok() {
+                            "Authorize isi-music on the Last.fm page that just opened".to_string()
+                        } else {
+                            format!("Open this URL to authorize Last.fm: {url}")
+                        }));
                     let tx = self.lastfm_tx.clone();
                     let handle = tokio::spawn(async move {
                         Self::poll_session(flow_id, token, tx).await;
@@ -489,7 +497,9 @@ impl IntegrationManager {
                 }
                 LastfmEvent::TokenFailed { error, .. } => {
                     self.lastfm_busy = false;
-                    state.status_msg = Some(format!("Last.fm token request failed: {error}"));
+                    state.status_msg = Some(crate::ui::StatusMsg::error(format!(
+                        "Last.fm token request failed: {error}"
+                    )));
                 }
                 LastfmEvent::Session { session_key, .. } => {
                     use crate::utils::lastfm::get_api_secret;
@@ -506,19 +516,21 @@ impl IntegrationManager {
                     self.pending_lastfm_token = None;
                     state.lastfm_connected = true;
                     state.lastfm_pending = false;
-                    state.status_msg = Some(if persisted {
+                    state.status_msg = Some(crate::ui::StatusMsg::info(if persisted {
                         "Last.fm connected! Scrobbling enabled.".to_string()
                     } else {
                         "Last.fm connected, but the session key could not be saved; \
                          re-authorize after restart"
                             .to_string()
-                    });
+                    }));
                 }
                 LastfmEvent::SessionFailed { error, .. } => {
                     self.lastfm_poll_abort = None;
                     self.pending_lastfm_token = None;
                     state.lastfm_pending = false;
-                    state.status_msg = Some(format!("Last.fm authorization failed: {error}"));
+                    state.status_msg = Some(crate::ui::StatusMsg::error(format!(
+                        "Last.fm authorization failed: {error}"
+                    )));
                 }
             }
         }
@@ -571,7 +583,9 @@ impl IntegrationManager {
             self.spotify_auth_gen += 1;
             while self.spotify_rx.try_recv().is_ok() {}
             state.spotify_pending = false;
-            state.status_msg = Some("Spotify authorization cancelled".to_string());
+            state.status_msg = Some(crate::ui::StatusMsg::info(
+                "Spotify authorization cancelled".to_string(),
+            ));
             return;
         }
 
@@ -582,7 +596,9 @@ impl IntegrationManager {
         self.spotify_auth_gen += 1;
         let flow_id = self.spotify_auth_gen;
         state.spotify_pending = true;
-        state.status_msg = Some("Starting Spotify authorization...".to_string());
+        state.status_msg = Some(crate::ui::StatusMsg::action(
+            "Starting Spotify authorization...".to_string(),
+        ));
         let tx = self.spotify_tx.clone();
         let handle = tokio::spawn(async move {
             Self::run_spotify_auth(flow_id, client_id, tx).await;
@@ -606,13 +622,24 @@ impl IntegrationManager {
             armed: true,
         };
 
+        let (url_tx, mut url_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let fwd_tx = tx.clone();
+        tokio::spawn(async move {
+            while let Some(url) = url_rx.recv().await {
+                let _ = fwd_tx.send(SpotifyAuthEvent::Progress {
+                    flow_id,
+                    msg: format!("Browser unavailable - open this URL to authorize: {url}"),
+                });
+            }
+        });
+
         let had_custom_id = client_id.is_some();
         if let Some(cid) = client_id {
             let _ = tx.send(SpotifyAuthEvent::Progress {
                 flow_id,
                 msg: "Step 1/2: authorize the Web API in your browser...".to_string(),
             });
-            match SpotifyAuth::authenticate_with_client_id_tui(&cid).await {
+            match SpotifyAuth::authenticate_with_client_id_tui(&cid, Some(url_tx.clone())).await {
                 Ok((access_token, refresh_token, expires_in)) => {
                     if !crate::config::save_refresh_token(&refresh_token) {
                         let _ = tx.send(SpotifyAuthEvent::Progress {
@@ -650,7 +677,11 @@ impl IntegrationManager {
             flow_id,
             msg: format!("{step}: authorize streaming in your browser..."),
         });
-        match SpotifyAuth::authenticate_with_client_id_tui(crate::config::OFFICIAL_CLIENT_ID).await
+        match SpotifyAuth::authenticate_with_client_id_tui(
+            crate::config::OFFICIAL_CLIENT_ID,
+            Some(url_tx.clone()),
+        )
+        .await
         {
             Ok((_, refresh_token, _)) => {
                 guard.armed = false;
@@ -690,7 +721,7 @@ impl IntegrationManager {
             }
             match ev {
                 SpotifyAuthEvent::Progress { msg, .. } => {
-                    state.status_msg = Some(msg);
+                    state.status_msg = Some(crate::ui::StatusMsg::action(msg));
                 }
                 SpotifyAuthEvent::WebApiConnected {
                     client_id,
@@ -702,17 +733,23 @@ impl IntegrationManager {
                     spotify.adopt_token(&client_id, &access_token, &refresh_token, expires_in);
                     state.spotify_authenticated = true;
                     web_api_connected = true;
-                    state.status_msg = Some("Spotify Web API connected".to_string());
+                    state.status_msg = Some(crate::ui::StatusMsg::info(
+                        "Spotify Web API connected".to_string(),
+                    ));
                 }
                 SpotifyAuthEvent::Done { .. } => {
                     state.spotify_pending = false;
                     self.spotify_auth_abort = None;
-                    state.status_msg = Some("Spotify connected! Streaming ready.".to_string());
+                    state.status_msg = Some(crate::ui::StatusMsg::info(
+                        "Spotify connected! Streaming ready.".to_string(),
+                    ));
                 }
                 SpotifyAuthEvent::Failed { error, .. } => {
                     state.spotify_pending = false;
                     self.spotify_auth_abort = None;
-                    state.status_msg = Some(format!("Spotify authorization failed: {error}"));
+                    state.status_msg = Some(crate::ui::StatusMsg::error(format!(
+                        "Spotify authorization failed: {error}"
+                    )));
                 }
             }
         }
@@ -807,8 +844,8 @@ mod tests {
         assert!(
             state
                 .status_msg
-                .as_deref()
-                .is_some_and(|m| m.contains("cancelled"))
+                .as_ref()
+                .is_some_and(|m| m.text.contains("cancelled"))
         );
     }
 }

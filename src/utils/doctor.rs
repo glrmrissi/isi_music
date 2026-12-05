@@ -187,7 +187,7 @@ fn check_spotify_client_id() -> CheckResult {
         Ok(cfg) => match cfg.get_client_id() {
             Some(cid) => CheckResult::ok(
                 "Spotify Web API Client ID",
-                &format!("custom ({}…)", &cid[..8.min(cid.len())]),
+                &format!("custom ({}…)", cid.chars().take(8).collect::<String>()),
             ),
             None => CheckResult::warn(
                 "Spotify Web API Client ID",

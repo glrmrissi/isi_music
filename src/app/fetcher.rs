@@ -18,6 +18,19 @@ type MoreTracksResult = Result<
     String,
 >;
 
+pub(crate) fn spawn_stream<F, Fut>(tx: tokio::sync::mpsc::UnboundedSender<StreamEvent>, f: F)
+where
+    F: FnOnce(tokio::sync::mpsc::UnboundedSender<StreamEvent>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = anyhow::Result<()>> + Send + 'static,
+{
+    let err_tx = tx.clone();
+    tokio::spawn(async move {
+        if let Err(e) = f(tx).await {
+            let _ = err_tx.send(StreamEvent::Error(format!("{e:#}")));
+        }
+    });
+}
+
 #[derive(Debug)]
 pub enum StreamEvent {
     LikedTracksInitial {
@@ -108,7 +121,21 @@ pub enum StreamEvent {
 #[allow(clippy::enum_variant_names)]
 pub enum FetchResult {
     ArtistTracks(Result<(Vec<crate::spotify::TrackSummary>, u32), String>),
+    AlbumTracks(
+        Result<(Vec<crate::spotify::TrackSummary>, u32), String>,
+        String,
+        String,
+    ),
+    PlaylistTracks(
+        Result<(Vec<crate::spotify::TrackSummary>, u32, u32), String>,
+        String,
+        String,
+        String,
+    ),
+    PlaylistRefresh(Result<Vec<crate::spotify::PlaylistSummary>, String>),
     MoreTracks(MoreTracksResult),
+    MoreAlbums(Result<(Vec<crate::spotify::AlbumSummary>, u32), String>),
+    MoreShows(Result<(Vec<crate::spotify::ShowSummary>, u32), String>),
     LocalFolderTracks(Result<Vec<crate::spotify::TrackSummary>, String>),
 }
 
@@ -141,6 +168,12 @@ pub struct FetchCoordinator {
     pub album_art_pending: Option<tokio::sync::oneshot::Receiver<(Option<String>, Vec<u8>)>>,
     pub last_art_uri: String,
     pub lyrics: Option<LyricsHandle>,
+    /// Set when a playlist fetch needs the Mercury fallback; the app loop
+    /// drains it and runs the (async) fallback outside the fetcher.
+    pub pending_mercury: Option<(String, String, String)>,
+    /// Search query stashed while a local file scan is in flight; drained by
+    /// `poll_local_scan` once the tree lands.
+    pub pending_local_search: Option<String>,
 }
 
 impl FetchCoordinator {
@@ -157,6 +190,8 @@ impl FetchCoordinator {
             album_art_pending: None,
             last_art_uri: String::new(),
             lyrics: None,
+            pending_mercury: None,
+            pending_local_search: None,
         }
     }
 
@@ -178,6 +213,8 @@ impl FetchCoordinator {
         self.pending_pagination = None;
         self.pending_nav_down = false;
         self.stream_rx = None;
+        self.pending_mercury = None;
+        self.pending_local_search = None;
         self.local_scan_cancelled.store(true, Ordering::Release);
         self.local_scan_rx = None;
         state.loading = false;
@@ -241,7 +278,8 @@ impl FetchCoordinator {
                 Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
                     self.pending_fetch = None;
                     state.loading = false;
-                    state.status_msg = Some("Fetch task failed".to_string());
+                    state.status_msg =
+                        Some(crate::ui::StatusMsg::error("Fetch task failed".to_string()));
                     needs_redraw = true;
                 }
                 Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
@@ -268,584 +306,629 @@ impl FetchCoordinator {
         if let Some(rx) = &mut self.stream_rx {
             loop {
                 match rx.try_recv() {
-                    Ok(event) => match event {
-                        StreamEvent::LikedTracksInitial { tracks, total } => {
-                            if state.active_playlist_id.as_deref() != Some("liked_songs")
-                                && state.active_playlist_id.is_some()
-                            {
-                                continue;
-                            }
-                            state.loading = false;
-                            state.tracks = tracks;
-                            state.tracks_total = total;
-                            state.tracks_offset = state.tracks.len() as u32;
-                            state.tracks_api_offset = state.tracks.len() as u32;
-                            state.active_playlist_uri = Some("liked_songs".to_string());
-                            state.active_playlist_id = Some("liked_songs".to_string());
-                            state.track_list.select(if state.tracks.is_empty() {
-                                None
-                            } else {
-                                Some(0)
-                            });
-                            state.active_content = crate::ui::ActiveContent::Tracks;
-                            state.search_results = None;
-                            state.rebuild_sort_indices();
-                            state.status_msg = None;
-                            state.focus = crate::ui::Focus::Tracks;
-                            needs_redraw = true;
-                        }
-                        StreamEvent::LikedTracksBatch { mut tracks, total } => {
-                            if state.active_playlist_id.as_deref() == Some("liked_songs") {
-                                if state.tracks.len() >= total as usize {
+                    Ok(mut event) => {
+                        Self::sanitize_event(&mut event);
+                        match event {
+                            StreamEvent::LikedTracksInitial { tracks, total } => {
+                                if state.active_playlist_id.as_deref() != Some("liked_songs")
+                                    && state.active_playlist_id.is_some()
+                                {
                                     continue;
                                 }
-                                tracks.retain(|t| {
-                                    !state.tracks.iter().any(|existing| existing.uri == t.uri)
-                                });
-                                let remaining = (total as usize).saturating_sub(state.tracks.len());
-                                if tracks.len() > remaining {
-                                    tracks.truncate(remaining);
-                                }
-                                if tracks.is_empty() {
-                                    continue;
-                                }
-                                let selected_raw = state
-                                    .track_list
-                                    .selected()
-                                    .and_then(|display_idx| {
-                                        state.sorted_track_indices.get(display_idx)
-                                    })
-                                    .copied();
-                                state.tracks.append(&mut tracks);
+                                state.loading = false;
+                                state.tracks = tracks;
                                 state.tracks_total = total;
                                 state.tracks_offset = state.tracks.len() as u32;
                                 state.tracks_api_offset = state.tracks.len() as u32;
+                                state.active_playlist_uri = Some("liked_songs".to_string());
+                                state.active_playlist_id = Some("liked_songs".to_string());
+                                state.track_list.select(if state.tracks.is_empty() {
+                                    None
+                                } else {
+                                    Some(0)
+                                });
+                                state.active_content = crate::ui::ActiveContent::Tracks;
+                                state.search_results = None;
                                 state.rebuild_sort_indices();
-                                if let Some(raw_idx) = selected_raw
-                                    && let Some(pos) = state
-                                        .sorted_track_indices
-                                        .iter()
-                                        .position(|&idx| idx == raw_idx)
+                                state.status_msg = None;
+                                state.focus = crate::ui::Focus::Tracks;
+                                needs_redraw = true;
+                            }
+                            StreamEvent::LikedTracksBatch { mut tracks, total } => {
+                                if state.active_playlist_id.as_deref() == Some("liked_songs") {
+                                    if state.tracks.len() >= total as usize {
+                                        continue;
+                                    }
+                                    tracks.retain(|t| {
+                                        !state.tracks.iter().any(|existing| existing.uri == t.uri)
+                                    });
+                                    let remaining =
+                                        (total as usize).saturating_sub(state.tracks.len());
+                                    if tracks.len() > remaining {
+                                        tracks.truncate(remaining);
+                                    }
+                                    if tracks.is_empty() {
+                                        continue;
+                                    }
+                                    let selected_raw = state
+                                        .track_list
+                                        .selected()
+                                        .and_then(|display_idx| {
+                                            state.sorted_track_indices.get(display_idx)
+                                        })
+                                        .copied();
+                                    state.tracks.append(&mut tracks);
+                                    state.tracks_total = total;
+                                    state.tracks_offset = state.tracks.len() as u32;
+                                    state.tracks_api_offset = state.tracks.len() as u32;
+                                    state.rebuild_sort_indices();
+                                    if let Some(raw_idx) = selected_raw
+                                        && let Some(pos) = state
+                                            .sorted_track_indices
+                                            .iter()
+                                            .position(|&idx| idx == raw_idx)
+                                    {
+                                        state.track_list.select(Some(pos));
+                                    }
+                                    needs_redraw = true;
+                                }
+                            }
+                            StreamEvent::PlaylistsInitial { playlists } => {
+                                state.loading = false;
+                                state.playlists = playlists;
+                                if !state.playlists.is_empty()
+                                    && state.playlist_list.selected().is_none()
                                 {
-                                    state.track_list.select(Some(pos));
+                                    state.playlist_list.select(Some(0));
                                 }
                                 needs_redraw = true;
                             }
-                        }
-                        StreamEvent::PlaylistsInitial { playlists } => {
-                            state.loading = false;
-                            state.playlists = playlists;
-                            if !state.playlists.is_empty()
-                                && state.playlist_list.selected().is_none()
-                            {
-                                state.playlist_list.select(Some(0));
-                            }
-                            needs_redraw = true;
-                        }
-                        StreamEvent::PlaylistsBatch { mut playlists } => {
-                            playlists.retain(|p| {
-                                !state.playlists.iter().any(|existing| existing.id == p.id)
-                            });
-                            state.playlists.append(&mut playlists);
-                            needs_redraw = true;
-                        }
-                        StreamEvent::PlaylistTracksInitial {
-                            playlist_id,
-                            tracks,
-                            total,
-                            page_items,
-                        } => {
-                            if state.active_playlist_id.as_deref() != Some(&playlist_id)
-                                && state.active_playlist_id.is_some()
-                            {
-                                continue;
-                            }
-                            state.loading = false;
-                            state.tracks = tracks;
-                            state.tracks_total = total;
-                            state.tracks_offset = state.tracks.len() as u32;
-                            state.tracks_api_offset = page_items;
-                            state.active_playlist_uri =
-                                Some(format!("spotify:playlist:{playlist_id}"));
-                            state.active_playlist_id = Some(playlist_id);
-                            state.track_list.select(if state.tracks.is_empty() {
-                                None
-                            } else {
-                                Some(0)
-                            });
-                            state.active_content = crate::ui::ActiveContent::Tracks;
-                            state.search_results = None;
-                            state.rebuild_sort_indices();
-                            state.status_msg = None;
-                            state.focus = crate::ui::Focus::Tracks;
-                            needs_redraw = true;
-                        }
-                        StreamEvent::PlaylistTracksBatch {
-                            playlist_id,
-                            mut tracks,
-                            total,
-                            page_items,
-                        } => {
-                            if state.active_playlist_id.as_deref() == Some(&playlist_id) {
-                                if state.tracks.len() >= total as usize {
-                                    continue;
-                                }
-                                tracks.retain(|t| {
-                                    !state.tracks.iter().any(|existing| existing.uri == t.uri)
+                            StreamEvent::PlaylistsBatch { mut playlists } => {
+                                playlists.retain(|p| {
+                                    !state.playlists.iter().any(|existing| existing.id == p.id)
                                 });
-                                let remaining = (total as usize).saturating_sub(state.tracks.len());
-                                if tracks.len() > remaining {
-                                    tracks.truncate(remaining);
+                                state.playlists.append(&mut playlists);
+                                needs_redraw = true;
+                            }
+                            StreamEvent::PlaylistTracksInitial {
+                                playlist_id,
+                                tracks,
+                                total,
+                                page_items,
+                            } => {
+                                if state.active_playlist_id.as_deref() != Some(&playlist_id)
+                                    && state.active_playlist_id.is_some()
+                                {
+                                    continue;
                                 }
                                 if tracks.is_empty() {
+                                    let (name, uri) = state
+                                        .playlists
+                                        .iter()
+                                        .find(|p| p.id == playlist_id)
+                                        .map(|p| (p.name.clone(), p.uri.clone()))
+                                        .unwrap_or_else(|| {
+                                            (
+                                                playlist_id.clone(),
+                                                format!("spotify:playlist:{playlist_id}"),
+                                            )
+                                        });
+                                    self.pending_mercury = Some((name, uri, playlist_id));
+                                    needs_redraw = true;
                                     continue;
                                 }
-                                let selected_raw = state
-                                    .track_list
-                                    .selected()
-                                    .and_then(|display_idx| {
-                                        state.sorted_track_indices.get(display_idx)
-                                    })
-                                    .copied();
-                                state.tracks.append(&mut tracks);
+                                state.loading = false;
+                                state.tracks = tracks;
                                 state.tracks_total = total;
                                 state.tracks_offset = state.tracks.len() as u32;
-                                state.tracks_api_offset += page_items;
+                                state.tracks_api_offset = page_items;
+                                state.active_playlist_uri =
+                                    Some(format!("spotify:playlist:{playlist_id}"));
+                                state.active_playlist_id = Some(playlist_id);
+                                state.track_list.select(if state.tracks.is_empty() {
+                                    None
+                                } else {
+                                    Some(0)
+                                });
+                                state.active_content = crate::ui::ActiveContent::Tracks;
+                                state.search_results = None;
                                 state.rebuild_sort_indices();
-                                if let Some(raw_idx) = selected_raw
-                                    && let Some(pos) = state
-                                        .sorted_track_indices
-                                        .iter()
-                                        .position(|&idx| idx == raw_idx)
-                                {
-                                    state.track_list.select(Some(pos));
-                                }
+                                state.status_msg = None;
+                                state.focus = crate::ui::Focus::Tracks;
                                 needs_redraw = true;
                             }
-                        }
-                        StreamEvent::AlbumsInitial { albums, total } => {
-                            state.loading = false;
-                            state.albums = albums;
-                            state.albums_total = total;
-                            state.albums_offset = state.albums.len() as u32;
-                            state.album_list.select(if state.albums.is_empty() {
-                                None
-                            } else {
-                                Some(0)
-                            });
-                            state.active_content = crate::ui::ActiveContent::Albums;
-                            state.search_results = None;
-                            state.status_msg = None;
-                            state.focus = crate::ui::Focus::Tracks;
-                            needs_redraw = true;
-                        }
-                        StreamEvent::AlbumsBatch { mut albums, total } => {
-                            if state.active_content == crate::ui::ActiveContent::Albums {
-                                if state.albums.len() >= total as usize {
-                                    continue;
+                            StreamEvent::PlaylistTracksBatch {
+                                playlist_id,
+                                mut tracks,
+                                total,
+                                page_items,
+                            } => {
+                                if state.active_playlist_id.as_deref() == Some(&playlist_id) {
+                                    if state.tracks.len() >= total as usize {
+                                        continue;
+                                    }
+                                    tracks.retain(|t| {
+                                        !state.tracks.iter().any(|existing| existing.uri == t.uri)
+                                    });
+                                    let remaining =
+                                        (total as usize).saturating_sub(state.tracks.len());
+                                    if tracks.len() > remaining {
+                                        tracks.truncate(remaining);
+                                    }
+                                    if tracks.is_empty() {
+                                        continue;
+                                    }
+                                    let selected_raw = state
+                                        .track_list
+                                        .selected()
+                                        .and_then(|display_idx| {
+                                            state.sorted_track_indices.get(display_idx)
+                                        })
+                                        .copied();
+                                    state.tracks.append(&mut tracks);
+                                    state.tracks_total = total;
+                                    state.tracks_offset = state.tracks.len() as u32;
+                                    state.tracks_api_offset += page_items;
+                                    state.rebuild_sort_indices();
+                                    if let Some(raw_idx) = selected_raw
+                                        && let Some(pos) = state
+                                            .sorted_track_indices
+                                            .iter()
+                                            .position(|&idx| idx == raw_idx)
+                                    {
+                                        state.track_list.select(Some(pos));
+                                    }
+                                    needs_redraw = true;
                                 }
-                                albums.retain(|a| {
-                                    !state.albums.iter().any(|existing| existing.id == a.id)
-                                });
-                                let remaining = (total as usize).saturating_sub(state.albums.len());
-                                if albums.len() > remaining {
-                                    albums.truncate(remaining);
-                                }
-                                if albums.is_empty() {
-                                    continue;
-                                }
-                                let selected = state.album_list.selected();
-                                state.albums.append(&mut albums);
+                            }
+                            StreamEvent::AlbumsInitial { albums, total } => {
+                                state.loading = false;
+                                state.albums = albums;
                                 state.albums_total = total;
                                 state.albums_offset = state.albums.len() as u32;
-                                state.album_list.select(selected);
+                                state.album_list.select(if state.albums.is_empty() {
+                                    None
+                                } else {
+                                    Some(0)
+                                });
+                                state.active_content = crate::ui::ActiveContent::Albums;
+                                state.search_results = None;
+                                state.status_msg = None;
+                                state.focus = crate::ui::Focus::Tracks;
                                 needs_redraw = true;
                             }
-                        }
-                        StreamEvent::ArtistsInitial { artists } => {
-                            state.loading = false;
-                            state.artists = artists;
-                            state.artist_list.select(if state.artists.is_empty() {
-                                None
-                            } else {
-                                Some(0)
-                            });
-                            state.active_content = crate::ui::ActiveContent::Artists;
-                            state.search_results = None;
-                            state.status_msg = None;
-                            state.focus = crate::ui::Focus::Tracks;
-                            needs_redraw = true;
-                        }
-                        StreamEvent::ShowsInitial { shows, total } => {
-                            state.loading = false;
-                            state.shows = shows;
-                            state.shows_total = total;
-                            state.shows_offset = state.shows.len() as u32;
-                            state.show_list.select(if state.shows.is_empty() {
-                                None
-                            } else {
-                                Some(0)
-                            });
-                            state.active_content = crate::ui::ActiveContent::Shows;
-                            state.search_results = None;
-                            state.status_msg = None;
-                            state.focus = crate::ui::Focus::Tracks;
-                            needs_redraw = true;
-                        }
-                        StreamEvent::ShowsBatch { mut shows, total } => {
-                            if state.active_content == crate::ui::ActiveContent::Shows {
-                                if state.shows.len() >= total as usize {
-                                    continue;
+                            StreamEvent::AlbumsBatch { mut albums, total } => {
+                                if state.active_content == crate::ui::ActiveContent::Albums {
+                                    if state.albums.len() >= total as usize {
+                                        continue;
+                                    }
+                                    albums.retain(|a| {
+                                        !state.albums.iter().any(|existing| existing.id == a.id)
+                                    });
+                                    let remaining =
+                                        (total as usize).saturating_sub(state.albums.len());
+                                    if albums.len() > remaining {
+                                        albums.truncate(remaining);
+                                    }
+                                    if albums.is_empty() {
+                                        continue;
+                                    }
+                                    let selected = state.album_list.selected();
+                                    state.albums.append(&mut albums);
+                                    state.albums_total = total;
+                                    state.albums_offset = state.albums.len() as u32;
+                                    state.album_list.select(selected);
+                                    needs_redraw = true;
                                 }
-                                shows.retain(|s| {
-                                    !state.shows.iter().any(|existing| existing.id == s.id)
+                            }
+                            StreamEvent::ArtistsInitial { artists } => {
+                                state.loading = false;
+                                state.artists = artists;
+                                state.artist_list.select(if state.artists.is_empty() {
+                                    None
+                                } else {
+                                    Some(0)
                                 });
-                                let remaining = (total as usize).saturating_sub(state.shows.len());
-                                if shows.len() > remaining {
-                                    shows.truncate(remaining);
-                                }
-                                if shows.is_empty() {
-                                    continue;
-                                }
-                                let selected = state.show_list.selected();
-                                state.shows.append(&mut shows);
+                                state.active_content = crate::ui::ActiveContent::Artists;
+                                state.search_results = None;
+                                state.status_msg = None;
+                                state.focus = crate::ui::Focus::Tracks;
+                                needs_redraw = true;
+                            }
+                            StreamEvent::ShowsInitial { shows, total } => {
+                                state.loading = false;
+                                state.shows = shows;
                                 state.shows_total = total;
                                 state.shows_offset = state.shows.len() as u32;
-                                state.show_list.select(selected);
+                                state.show_list.select(if state.shows.is_empty() {
+                                    None
+                                } else {
+                                    Some(0)
+                                });
+                                state.active_content = crate::ui::ActiveContent::Shows;
+                                state.search_results = None;
+                                state.status_msg = None;
+                                state.focus = crate::ui::Focus::Tracks;
                                 needs_redraw = true;
                             }
-                        }
-                        StreamEvent::ShowTracksInitial {
-                            show_id,
-                            tracks,
-                            total,
-                        } => {
-                            let expected = format!("show:{show_id}");
-                            if state.active_playlist_id.as_deref() != Some(&expected)
-                                && state.active_playlist_id.is_some()
-                            {
-                                continue;
+                            StreamEvent::ShowsBatch { mut shows, total } => {
+                                if state.active_content == crate::ui::ActiveContent::Shows {
+                                    if state.shows.len() >= total as usize {
+                                        continue;
+                                    }
+                                    shows.retain(|s| {
+                                        !state.shows.iter().any(|existing| existing.id == s.id)
+                                    });
+                                    let remaining =
+                                        (total as usize).saturating_sub(state.shows.len());
+                                    if shows.len() > remaining {
+                                        shows.truncate(remaining);
+                                    }
+                                    if shows.is_empty() {
+                                        continue;
+                                    }
+                                    let selected = state.show_list.selected();
+                                    state.shows.append(&mut shows);
+                                    state.shows_total = total;
+                                    state.shows_offset = state.shows.len() as u32;
+                                    state.show_list.select(selected);
+                                    needs_redraw = true;
+                                }
                             }
-                            state.loading = false;
-                            state.tracks = tracks;
-                            state.tracks_total = total;
-                            state.tracks_offset = state.tracks.len() as u32;
-                            state.tracks_api_offset = state.tracks.len() as u32;
-                            state.active_playlist_uri = Some(format!("show:{show_id}"));
-                            state.active_playlist_id = Some(format!("show:{show_id}"));
-                            state.track_list.select(if state.tracks.is_empty() {
-                                None
-                            } else {
-                                Some(0)
-                            });
-                            state.active_content = crate::ui::ActiveContent::Tracks;
-                            state.search_results = None;
-                            state.rebuild_sort_indices();
-                            state.status_msg = None;
-                            state.focus = crate::ui::Focus::Tracks;
-                            needs_redraw = true;
-                        }
-                        StreamEvent::ShowTracksBatch {
-                            show_id,
-                            mut tracks,
-                            total,
-                        } => {
-                            if state.active_playlist_id.as_deref()
-                                == Some(&format!("show:{show_id}"))
-                            {
-                                if state.tracks.len() >= total as usize {
+                            StreamEvent::ShowTracksInitial {
+                                show_id,
+                                tracks,
+                                total,
+                            } => {
+                                let expected = format!("show:{show_id}");
+                                if state.active_playlist_id.as_deref() != Some(&expected)
+                                    && state.active_playlist_id.is_some()
+                                {
                                     continue;
                                 }
-                                tracks.retain(|t| {
-                                    !state.tracks.iter().any(|existing| existing.uri == t.uri)
-                                });
-                                let remaining = (total as usize).saturating_sub(state.tracks.len());
-                                if tracks.len() > remaining {
-                                    tracks.truncate(remaining);
-                                }
-                                if tracks.is_empty() {
-                                    continue;
-                                }
-                                let selected_raw = state
-                                    .track_list
-                                    .selected()
-                                    .and_then(|display_idx| {
-                                        state.sorted_track_indices.get(display_idx)
-                                    })
-                                    .copied();
-                                state.tracks.append(&mut tracks);
+                                state.loading = false;
+                                state.tracks = tracks;
                                 state.tracks_total = total;
                                 state.tracks_offset = state.tracks.len() as u32;
                                 state.tracks_api_offset = state.tracks.len() as u32;
+                                state.active_playlist_uri = Some(format!("show:{show_id}"));
+                                state.active_playlist_id = Some(format!("show:{show_id}"));
+                                state.track_list.select(if state.tracks.is_empty() {
+                                    None
+                                } else {
+                                    Some(0)
+                                });
+                                state.active_content = crate::ui::ActiveContent::Tracks;
+                                state.search_results = None;
                                 state.rebuild_sort_indices();
-                                if let Some(raw_idx) = selected_raw
-                                    && let Some(pos) = state
-                                        .sorted_track_indices
-                                        .iter()
-                                        .position(|&idx| idx == raw_idx)
-                                {
-                                    state.track_list.select(Some(pos));
-                                }
+                                state.status_msg = None;
+                                state.focus = crate::ui::Focus::Tracks;
                                 needs_redraw = true;
                             }
-                        }
-                        StreamEvent::EpisodesInitial { tracks, total } => {
-                            if state.active_playlist_id.as_deref() != Some("saved_episodes")
-                                && state.active_playlist_id.is_some()
-                            {
-                                continue;
+                            StreamEvent::ShowTracksBatch {
+                                show_id,
+                                mut tracks,
+                                total,
+                            } => {
+                                if state.active_playlist_id.as_deref()
+                                    == Some(&format!("show:{show_id}"))
+                                {
+                                    if state.tracks.len() >= total as usize {
+                                        continue;
+                                    }
+                                    tracks.retain(|t| {
+                                        !state.tracks.iter().any(|existing| existing.uri == t.uri)
+                                    });
+                                    let remaining =
+                                        (total as usize).saturating_sub(state.tracks.len());
+                                    if tracks.len() > remaining {
+                                        tracks.truncate(remaining);
+                                    }
+                                    if tracks.is_empty() {
+                                        continue;
+                                    }
+                                    let selected_raw = state
+                                        .track_list
+                                        .selected()
+                                        .and_then(|display_idx| {
+                                            state.sorted_track_indices.get(display_idx)
+                                        })
+                                        .copied();
+                                    state.tracks.append(&mut tracks);
+                                    state.tracks_total = total;
+                                    state.tracks_offset = state.tracks.len() as u32;
+                                    state.tracks_api_offset = state.tracks.len() as u32;
+                                    state.rebuild_sort_indices();
+                                    if let Some(raw_idx) = selected_raw
+                                        && let Some(pos) = state
+                                            .sorted_track_indices
+                                            .iter()
+                                            .position(|&idx| idx == raw_idx)
+                                    {
+                                        state.track_list.select(Some(pos));
+                                    }
+                                    needs_redraw = true;
+                                }
                             }
-                            state.loading = false;
-                            state.tracks = tracks;
-                            state.tracks_total = total;
-                            state.tracks_offset = state.tracks.len() as u32;
-                            state.tracks_api_offset = state.tracks.len() as u32;
-                            state.active_playlist_uri = Some("saved_episodes".to_string());
-                            state.active_playlist_id = Some("saved_episodes".to_string());
-                            state.track_list.select(if state.tracks.is_empty() {
-                                None
-                            } else {
-                                Some(0)
-                            });
-                            state.active_content = crate::ui::ActiveContent::Tracks;
-                            state.search_results = None;
-                            state.rebuild_sort_indices();
-                            state.status_msg = None;
-                            state.focus = crate::ui::Focus::Tracks;
-                            needs_redraw = true;
-                        }
-                        StreamEvent::EpisodesBatch { mut tracks, total } => {
-                            if state.active_playlist_id.as_deref() == Some("saved_episodes") {
-                                if state.tracks.len() >= total as usize {
+                            StreamEvent::EpisodesInitial { tracks, total } => {
+                                if state.active_playlist_id.as_deref() != Some("saved_episodes")
+                                    && state.active_playlist_id.is_some()
+                                {
                                     continue;
                                 }
-                                tracks.retain(|t| {
-                                    !state.tracks.iter().any(|existing| existing.uri == t.uri)
-                                });
-                                let remaining = (total as usize).saturating_sub(state.tracks.len());
-                                if tracks.len() > remaining {
-                                    tracks.truncate(remaining);
-                                }
-                                if tracks.is_empty() {
-                                    continue;
-                                }
-                                let selected_raw = state
-                                    .track_list
-                                    .selected()
-                                    .and_then(|display_idx| {
-                                        state.sorted_track_indices.get(display_idx)
-                                    })
-                                    .copied();
-                                state.tracks.append(&mut tracks);
+                                state.loading = false;
+                                state.tracks = tracks;
                                 state.tracks_total = total;
                                 state.tracks_offset = state.tracks.len() as u32;
                                 state.tracks_api_offset = state.tracks.len() as u32;
+                                state.active_playlist_uri = Some("saved_episodes".to_string());
+                                state.active_playlist_id = Some("saved_episodes".to_string());
+                                state.track_list.select(if state.tracks.is_empty() {
+                                    None
+                                } else {
+                                    Some(0)
+                                });
+                                state.active_content = crate::ui::ActiveContent::Tracks;
+                                state.search_results = None;
                                 state.rebuild_sort_indices();
-                                if let Some(raw_idx) = selected_raw
-                                    && let Some(pos) = state
-                                        .sorted_track_indices
-                                        .iter()
-                                        .position(|&idx| idx == raw_idx)
-                                {
-                                    state.track_list.select(Some(pos));
-                                }
+                                state.status_msg = None;
+                                state.focus = crate::ui::Focus::Tracks;
                                 needs_redraw = true;
                             }
-                        }
-                        StreamEvent::AlbumTracksInitial {
-                            album_id,
-                            tracks,
-                            total,
-                        } => {
-                            let expected = format!("album:{album_id}");
-                            if state.active_playlist_id.as_deref() != Some(&expected)
-                                && state.active_playlist_id.is_some()
-                            {
-                                continue;
+                            StreamEvent::EpisodesBatch { mut tracks, total } => {
+                                if state.active_playlist_id.as_deref() == Some("saved_episodes") {
+                                    if state.tracks.len() >= total as usize {
+                                        continue;
+                                    }
+                                    tracks.retain(|t| {
+                                        !state.tracks.iter().any(|existing| existing.uri == t.uri)
+                                    });
+                                    let remaining =
+                                        (total as usize).saturating_sub(state.tracks.len());
+                                    if tracks.len() > remaining {
+                                        tracks.truncate(remaining);
+                                    }
+                                    if tracks.is_empty() {
+                                        continue;
+                                    }
+                                    let selected_raw = state
+                                        .track_list
+                                        .selected()
+                                        .and_then(|display_idx| {
+                                            state.sorted_track_indices.get(display_idx)
+                                        })
+                                        .copied();
+                                    state.tracks.append(&mut tracks);
+                                    state.tracks_total = total;
+                                    state.tracks_offset = state.tracks.len() as u32;
+                                    state.tracks_api_offset = state.tracks.len() as u32;
+                                    state.rebuild_sort_indices();
+                                    if let Some(raw_idx) = selected_raw
+                                        && let Some(pos) = state
+                                            .sorted_track_indices
+                                            .iter()
+                                            .position(|&idx| idx == raw_idx)
+                                    {
+                                        state.track_list.select(Some(pos));
+                                    }
+                                    needs_redraw = true;
+                                }
                             }
-                            state.loading = false;
-                            state.tracks = tracks;
-                            state.tracks_total = total;
-                            state.tracks_offset = state.tracks.len() as u32;
-                            state.tracks_api_offset = state.tracks.len() as u32;
-                            state.active_playlist_uri = Some(format!("album:{album_id}"));
-                            state.active_playlist_id = Some(format!("album:{album_id}"));
-                            state.track_list.select(if state.tracks.is_empty() {
-                                None
-                            } else {
-                                Some(0)
-                            });
-                            state.active_content = crate::ui::ActiveContent::Tracks;
-                            state.search_results = None;
-                            state.rebuild_sort_indices();
-                            state.status_msg = None;
-                            state.focus = crate::ui::Focus::Tracks;
-                            needs_redraw = true;
-                        }
-                        StreamEvent::AlbumTracksBatch {
-                            album_id,
-                            mut tracks,
-                            total,
-                        } => {
-                            if state.active_playlist_id.as_deref()
-                                == Some(&format!("album:{album_id}"))
-                            {
-                                if state.tracks.len() >= total as usize {
+                            StreamEvent::AlbumTracksInitial {
+                                album_id,
+                                tracks,
+                                total,
+                            } => {
+                                let expected = format!("album:{album_id}");
+                                if state.active_playlist_id.as_deref() != Some(&expected)
+                                    && state.active_playlist_id.is_some()
+                                {
                                     continue;
                                 }
-                                tracks.retain(|t| {
-                                    !state.tracks.iter().any(|existing| existing.uri == t.uri)
-                                });
-                                let remaining = (total as usize).saturating_sub(state.tracks.len());
-                                if tracks.len() > remaining {
-                                    tracks.truncate(remaining);
-                                }
-                                if tracks.is_empty() {
-                                    continue;
-                                }
-                                let selected_raw = state
-                                    .track_list
-                                    .selected()
-                                    .and_then(|display_idx| {
-                                        state.sorted_track_indices.get(display_idx)
-                                    })
-                                    .copied();
-                                state.tracks.append(&mut tracks);
+                                state.loading = false;
+                                state.tracks = tracks;
                                 state.tracks_total = total;
                                 state.tracks_offset = state.tracks.len() as u32;
                                 state.tracks_api_offset = state.tracks.len() as u32;
+                                state.active_playlist_uri = Some(format!("album:{album_id}"));
+                                state.active_playlist_id = Some(format!("album:{album_id}"));
+                                state.track_list.select(if state.tracks.is_empty() {
+                                    None
+                                } else {
+                                    Some(0)
+                                });
+                                state.active_content = crate::ui::ActiveContent::Tracks;
+                                state.search_results = None;
                                 state.rebuild_sort_indices();
-                                if let Some(raw_idx) = selected_raw
-                                    && let Some(pos) = state
-                                        .sorted_track_indices
-                                        .iter()
-                                        .position(|&idx| idx == raw_idx)
+                                state.status_msg = None;
+                                state.focus = crate::ui::Focus::Tracks;
+                                needs_redraw = true;
+                            }
+                            StreamEvent::AlbumTracksBatch {
+                                album_id,
+                                mut tracks,
+                                total,
+                            } => {
+                                if state.active_playlist_id.as_deref()
+                                    == Some(&format!("album:{album_id}"))
                                 {
-                                    state.track_list.select(Some(pos));
+                                    if state.tracks.len() >= total as usize {
+                                        continue;
+                                    }
+                                    tracks.retain(|t| {
+                                        !state.tracks.iter().any(|existing| existing.uri == t.uri)
+                                    });
+                                    let remaining =
+                                        (total as usize).saturating_sub(state.tracks.len());
+                                    if tracks.len() > remaining {
+                                        tracks.truncate(remaining);
+                                    }
+                                    if tracks.is_empty() {
+                                        continue;
+                                    }
+                                    let selected_raw = state
+                                        .track_list
+                                        .selected()
+                                        .and_then(|display_idx| {
+                                            state.sorted_track_indices.get(display_idx)
+                                        })
+                                        .copied();
+                                    state.tracks.append(&mut tracks);
+                                    state.tracks_total = total;
+                                    state.tracks_offset = state.tracks.len() as u32;
+                                    state.tracks_api_offset = state.tracks.len() as u32;
+                                    state.rebuild_sort_indices();
+                                    if let Some(raw_idx) = selected_raw
+                                        && let Some(pos) = state
+                                            .sorted_track_indices
+                                            .iter()
+                                            .position(|&idx| idx == raw_idx)
+                                    {
+                                        state.track_list.select(Some(pos));
+                                    }
+                                    needs_redraw = true;
+                                }
+                            }
+                            StreamEvent::SearchInitial { query, results } => {
+                                if state.active_playlist_id.is_some() {
+                                    continue;
+                                }
+                                state.loading = false;
+                                let total = results.tracks.len()
+                                    + results.artists.len()
+                                    + results.albums.len()
+                                    + results.playlists.len()
+                                    + results.shows.len()
+                                    + results.episodes.len();
+                                state.search_results =
+                                    Some(crate::ui::SearchResults::new(query.clone(), *results));
+                                state.tracks.clear();
+                                state.rebuild_sort_indices();
+                                state.active_playlist_uri = None;
+                                state.focus = crate::ui::Focus::Search;
+                                state.status_msg = if total == 0 {
+                                    Some(crate::ui::StatusMsg::info(format!(
+                                        "No results for \"{query}\""
+                                    )))
+                                } else {
+                                    Some(crate::ui::StatusMsg::info(format!(
+                                        "{total} results for \"{query}\""
+                                    )))
+                                };
+                                needs_redraw = true;
+                            }
+                            StreamEvent::SearchMore { stype, results } => {
+                                if let Some(sr) = state.search_results.as_mut() {
+                                    match stype.as_str() {
+                                        "track" => {
+                                            let page_size = results.tracks.len() as u32;
+                                            let existing: std::collections::HashSet<&str> =
+                                                sr.tracks.iter().map(|t| t.uri.as_str()).collect();
+                                            let mut new_tracks = results.tracks;
+                                            new_tracks
+                                                .retain(|t| !existing.contains(t.uri.as_str()));
+                                            sr.tracks_total = results.tracks_total;
+                                            sr.tracks_api_offset =
+                                                sr.tracks_api_offset.saturating_add(page_size);
+                                            sr.tracks.append(&mut new_tracks);
+                                        }
+                                        "artist" => {
+                                            let page_size = results.artists.len() as u32;
+                                            let existing: std::collections::HashSet<&str> =
+                                                sr.artists.iter().map(|a| a.id.as_str()).collect();
+                                            let mut new_artists = results.artists;
+                                            new_artists
+                                                .retain(|a| !existing.contains(a.id.as_str()));
+                                            sr.artists_total = results.artists_total;
+                                            sr.artists_api_offset =
+                                                sr.artists_api_offset.saturating_add(page_size);
+                                            sr.artists.append(&mut new_artists);
+                                        }
+                                        "album" => {
+                                            let page_size = results.albums.len() as u32;
+                                            let existing: std::collections::HashSet<&str> =
+                                                sr.albums.iter().map(|a| a.id.as_str()).collect();
+                                            let mut new_albums = results.albums;
+                                            new_albums
+                                                .retain(|a| !existing.contains(a.id.as_str()));
+                                            sr.albums_total = results.albums_total;
+                                            sr.albums_api_offset =
+                                                sr.albums_api_offset.saturating_add(page_size);
+                                            sr.albums.append(&mut new_albums);
+                                        }
+                                        "playlist" => {
+                                            let page_size = results.playlists.len() as u32;
+                                            let existing: std::collections::HashSet<&str> = sr
+                                                .playlists
+                                                .iter()
+                                                .map(|p| p.id.as_str())
+                                                .collect();
+                                            let mut new_playlists = results.playlists;
+                                            new_playlists
+                                                .retain(|p| !existing.contains(p.id.as_str()));
+                                            sr.playlists_total = results.playlists_total;
+                                            sr.playlists_api_offset =
+                                                sr.playlists_api_offset.saturating_add(page_size);
+                                            sr.playlists.append(&mut new_playlists);
+                                        }
+                                        "show,episode" => {
+                                            let page_size =
+                                                results.shows.len().max(results.episodes.len())
+                                                    as u32;
+                                            let existing_shows: std::collections::HashSet<&str> =
+                                                sr.shows.iter().map(|s| s.id.as_str()).collect();
+                                            let mut new_shows = results.shows;
+                                            new_shows.retain(|s| {
+                                                !existing_shows.contains(s.id.as_str())
+                                            });
+                                            let existing_eps: std::collections::HashSet<&str> = sr
+                                                .episodes
+                                                .iter()
+                                                .map(|t| t.uri.as_str())
+                                                .collect();
+                                            let mut new_eps = results.episodes;
+                                            new_eps
+                                                .retain(|t| !existing_eps.contains(t.uri.as_str()));
+                                            sr.shows_total = results.shows_total;
+                                            sr.episodes_total = results.episodes_total;
+                                            sr.podcasts_api_offset = if page_size == 0 {
+                                                results.shows_total + results.episodes_total
+                                            } else {
+                                                sr.podcasts_api_offset.saturating_add(page_size)
+                                            };
+                                            sr.shows.append(&mut new_shows);
+                                            sr.episodes.append(&mut new_eps);
+                                        }
+                                        _ => {}
+                                    }
+                                    sr.loading = false;
                                 }
                                 needs_redraw = true;
                             }
-                        }
-                        StreamEvent::SearchInitial { query, results } => {
-                            if state.active_playlist_id.is_some() {
-                                continue;
+                            StreamEvent::Done => {
+                                self.stream_rx = None;
+                                break;
                             }
-                            state.loading = false;
-                            let total = results.tracks.len()
-                                + results.artists.len()
-                                + results.albums.len()
-                                + results.playlists.len()
-                                + results.shows.len()
-                                + results.episodes.len();
-                            state.search_results =
-                                Some(crate::ui::SearchResults::new(query.clone(), *results));
-                            state.tracks.clear();
-                            state.rebuild_sort_indices();
-                            state.active_playlist_uri = None;
-                            state.focus = crate::ui::Focus::Search;
-                            state.status_msg = if total == 0 {
-                                Some(format!("No results for \"{query}\""))
-                            } else {
-                                Some(format!("{total} results for \"{query}\""))
-                            };
-                            needs_redraw = true;
-                        }
-                        StreamEvent::SearchMore { stype, results } => {
-                            if let Some(sr) = state.search_results.as_mut() {
-                                match stype.as_str() {
-                                    "track" => {
-                                        let page_size = results.tracks.len() as u32;
-                                        let existing: std::collections::HashSet<&str> =
-                                            sr.tracks.iter().map(|t| t.uri.as_str()).collect();
-                                        let mut new_tracks = results.tracks;
-                                        new_tracks.retain(|t| !existing.contains(t.uri.as_str()));
-                                        sr.tracks_total = results.tracks_total;
-                                        sr.tracks_api_offset =
-                                            sr.tracks_api_offset.saturating_add(page_size);
-                                        sr.tracks.append(&mut new_tracks);
-                                    }
-                                    "artist" => {
-                                        let page_size = results.artists.len() as u32;
-                                        let existing: std::collections::HashSet<&str> =
-                                            sr.artists.iter().map(|a| a.id.as_str()).collect();
-                                        let mut new_artists = results.artists;
-                                        new_artists.retain(|a| !existing.contains(a.id.as_str()));
-                                        sr.artists_total = results.artists_total;
-                                        sr.artists_api_offset =
-                                            sr.artists_api_offset.saturating_add(page_size);
-                                        sr.artists.append(&mut new_artists);
-                                    }
-                                    "album" => {
-                                        let page_size = results.albums.len() as u32;
-                                        let existing: std::collections::HashSet<&str> =
-                                            sr.albums.iter().map(|a| a.id.as_str()).collect();
-                                        let mut new_albums = results.albums;
-                                        new_albums.retain(|a| !existing.contains(a.id.as_str()));
-                                        sr.albums_total = results.albums_total;
-                                        sr.albums_api_offset =
-                                            sr.albums_api_offset.saturating_add(page_size);
-                                        sr.albums.append(&mut new_albums);
-                                    }
-                                    "playlist" => {
-                                        let page_size = results.playlists.len() as u32;
-                                        let existing: std::collections::HashSet<&str> =
-                                            sr.playlists.iter().map(|p| p.id.as_str()).collect();
-                                        let mut new_playlists = results.playlists;
-                                        new_playlists.retain(|p| !existing.contains(p.id.as_str()));
-                                        sr.playlists_total = results.playlists_total;
-                                        sr.playlists_api_offset =
-                                            sr.playlists_api_offset.saturating_add(page_size);
-                                        sr.playlists.append(&mut new_playlists);
-                                    }
-                                    "show,episode" => {
-                                        let page_size =
-                                            results.shows.len().max(results.episodes.len()) as u32;
-                                        let existing_shows: std::collections::HashSet<&str> =
-                                            sr.shows.iter().map(|s| s.id.as_str()).collect();
-                                        let mut new_shows = results.shows;
-                                        new_shows
-                                            .retain(|s| !existing_shows.contains(s.id.as_str()));
-                                        let existing_eps: std::collections::HashSet<&str> =
-                                            sr.episodes.iter().map(|t| t.uri.as_str()).collect();
-                                        let mut new_eps = results.episodes;
-                                        new_eps.retain(|t| !existing_eps.contains(t.uri.as_str()));
-                                        sr.shows_total = results.shows_total;
-                                        sr.episodes_total = results.episodes_total;
-                                        sr.podcasts_api_offset = if page_size == 0 {
-                                            results.shows_total + results.episodes_total
-                                        } else {
-                                            sr.podcasts_api_offset.saturating_add(page_size)
-                                        };
-                                        sr.shows.append(&mut new_shows);
-                                        sr.episodes.append(&mut new_eps);
-                                    }
-                                    _ => {}
+                            StreamEvent::Error(e) => {
+                                self.stream_rx = None;
+                                state.loading = false;
+                                if let Some(sr) = state.search_results.as_mut() {
+                                    sr.loading = false;
                                 }
-                                sr.loading = false;
+                                if e.contains("SPOTIFY_UNAUTHORIZED") || e.contains("401") {
+                                    state.status_msg = Some(crate::ui::StatusMsg::error(
+                                        "Authorization expired, reconnecting...".to_string(),
+                                    ));
+                                    needs_reconnect = true;
+                                } else {
+                                    state.status_msg =
+                                        Some(crate::ui::StatusMsg::error(format!("Error: {e}")));
+                                }
+                                needs_redraw = true;
+                                break;
                             }
-                            needs_redraw = true;
                         }
-                        StreamEvent::Done => {
-                            self.stream_rx = None;
-                            break;
-                        }
-                        StreamEvent::Error(e) => {
-                            self.stream_rx = None;
-                            state.loading = false;
-                            if let Some(sr) = state.search_results.as_mut() {
-                                sr.loading = false;
-                            }
-                            if e.contains("SPOTIFY_UNAUTHORIZED") || e.contains("401") {
-                                state.status_msg =
-                                    Some("Authorization expired, reconnecting...".to_string());
-                                needs_reconnect = true;
-                            } else {
-                                state.status_msg = Some(format!("Error: {e}"));
-                            }
-                            needs_redraw = true;
-                            break;
-                        }
-                    },
+                    }
                     Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
                         self.stream_rx = None;
                         state.loading = false;
@@ -864,12 +947,62 @@ impl FetchCoordinator {
         (needs_redraw, needs_reconnect)
     }
 
+    fn sanitize_event(event: &mut StreamEvent) {
+        use crate::app::metadata::{
+            sanitize_albums, sanitize_artists, sanitize_playlists, sanitize_search_results,
+            sanitize_shows, sanitize_tracks,
+        };
+        match event {
+            StreamEvent::LikedTracksInitial { tracks, .. }
+            | StreamEvent::LikedTracksBatch { tracks, .. }
+            | StreamEvent::PlaylistTracksInitial { tracks, .. }
+            | StreamEvent::PlaylistTracksBatch { tracks, .. }
+            | StreamEvent::ShowTracksInitial { tracks, .. }
+            | StreamEvent::ShowTracksBatch { tracks, .. }
+            | StreamEvent::EpisodesInitial { tracks, .. }
+            | StreamEvent::EpisodesBatch { tracks, .. }
+            | StreamEvent::AlbumTracksInitial { tracks, .. }
+            | StreamEvent::AlbumTracksBatch { tracks, .. } => sanitize_tracks(tracks),
+            StreamEvent::PlaylistsInitial { playlists }
+            | StreamEvent::PlaylistsBatch { playlists } => sanitize_playlists(playlists),
+            StreamEvent::AlbumsInitial { albums, .. } | StreamEvent::AlbumsBatch { albums, .. } => {
+                sanitize_albums(albums)
+            }
+            StreamEvent::ArtistsInitial { artists } => sanitize_artists(artists),
+            StreamEvent::ShowsInitial { shows, .. } | StreamEvent::ShowsBatch { shows, .. } => {
+                sanitize_shows(shows)
+            }
+            StreamEvent::SearchInitial { results, .. }
+            | StreamEvent::SearchMore { results, .. } => sanitize_search_results(results),
+            StreamEvent::Done | StreamEvent::Error(_) => {}
+        }
+    }
+
+    fn sanitize_fetch_result(result: &mut FetchResult) {
+        use crate::app::metadata::{
+            sanitize_albums, sanitize_playlists, sanitize_shows, sanitize_tracks,
+        };
+        match result {
+            FetchResult::ArtistTracks(Ok((tracks, _))) => sanitize_tracks(tracks),
+            FetchResult::AlbumTracks(Ok((tracks, _)), ..) => sanitize_tracks(tracks),
+            FetchResult::PlaylistTracks(Ok((tracks, ..)), ..) => sanitize_tracks(tracks),
+            FetchResult::PlaylistRefresh(Ok(playlists)) => sanitize_playlists(playlists),
+            FetchResult::MoreTracks(Ok((tracks, ..))) => sanitize_tracks(tracks),
+            FetchResult::MoreAlbums(Ok((albums, _))) => sanitize_albums(albums),
+            FetchResult::MoreShows(Ok((shows, _))) => sanitize_shows(shows),
+            FetchResult::LocalFolderTracks(Ok(tracks)) => sanitize_tracks(tracks),
+            _ => {}
+        }
+    }
+
     fn handle_fetch_result(
         &mut self,
         result: FetchResult,
         state: &mut UiState,
         _spotify: &SpotifyClient,
     ) -> bool {
+        let mut result = result;
+        Self::sanitize_fetch_result(&mut result);
         match result {
             FetchResult::ArtistTracks(Ok((tracks, total))) => {
                 state.tracks = tracks;
@@ -889,7 +1022,104 @@ impl FetchCoordinator {
                 false
             }
             FetchResult::ArtistTracks(Err(e)) => {
-                state.status_msg = Some(format!("Error: {e}"));
+                state.status_msg = Some(crate::ui::StatusMsg::error(format!("Error: {e}")));
+                false
+            }
+            FetchResult::AlbumTracks(Ok((tracks, total)), id, uri) => {
+                state.push_nav();
+                state.tracks = tracks;
+                state.tracks_total = total;
+                state.tracks_offset = state.tracks.len() as u32;
+                state.tracks_api_offset = state.tracks.len() as u32;
+                state.active_playlist_uri = Some(format!("album:{uri}"));
+                state.active_playlist_id = Some(format!("album:{id}"));
+                state.track_list.select(if state.tracks.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                });
+                state.active_content = crate::ui::ActiveContent::Tracks;
+                state.search_results = None;
+                state.rebuild_sort_indices();
+                state.status_msg = None;
+                state.focus = crate::ui::Focus::Tracks;
+                false
+            }
+            FetchResult::AlbumTracks(Err(e), ..) => {
+                if e.contains("SPOTIFY_UNAUTHORIZED") || e.contains("401") {
+                    state.status_msg = Some(crate::ui::StatusMsg::error(
+                        "Authorization expired, reconnecting...".to_string(),
+                    ));
+                    return true;
+                }
+                state.status_msg = Some(crate::ui::StatusMsg::error(format!("Error: {e}")));
+                false
+            }
+            FetchResult::PlaylistTracks(Ok((tracks, total, page_items)), id, uri, _name)
+                if !tracks.is_empty() =>
+            {
+                state.push_nav();
+                state.tracks = tracks;
+                state.tracks_total = total;
+                state.tracks_offset = state.tracks.len() as u32;
+                state.tracks_api_offset = page_items;
+                state.active_playlist_uri = Some(uri);
+                state.active_playlist_id = Some(id);
+                state.track_list.select(Some(0));
+                state.active_content = crate::ui::ActiveContent::Tracks;
+                state.search_results = None;
+                state.rebuild_sort_indices();
+                state.status_msg = None;
+                state.focus = crate::ui::Focus::Tracks;
+                false
+            }
+            FetchResult::PlaylistTracks(Ok((_, 0, _)), id, uri, name) => {
+                if state.active_playlist_id.as_deref() == Some(id.as_str())
+                    || state.active_playlist_uri.as_deref() == Some(uri.as_str())
+                {
+                    self.pending_mercury = Some((name, uri, id));
+                } else {
+                    state.status_msg =
+                        Some(crate::ui::StatusMsg::info("Playlist is empty".to_string()));
+                }
+                false
+            }
+            FetchResult::PlaylistTracks(Ok(_), id, uri, name) => {
+                if state.active_playlist_id.as_deref() == Some(id.as_str())
+                    || state.active_playlist_uri.as_deref() == Some(uri.as_str())
+                {
+                    self.pending_mercury = Some((name, uri, id));
+                }
+                false
+            }
+            FetchResult::PlaylistTracks(Err(e), id, uri, name) => {
+                if e.contains("SPOTIFY_UNAUTHORIZED") || e.contains("401") {
+                    state.status_msg = Some(crate::ui::StatusMsg::error(
+                        "Authorization expired, reconnecting...".to_string(),
+                    ));
+                    return true;
+                }
+                if state.active_playlist_id.as_deref() == Some(id.as_str())
+                    || state.active_playlist_uri.as_deref() == Some(uri.as_str())
+                {
+                    self.pending_mercury = Some((name, uri, id));
+                }
+                false
+            }
+            FetchResult::PlaylistRefresh(Ok(playlists)) => {
+                state.playlists = playlists;
+                if !state.playlists.is_empty() {
+                    state.playlist_list.select(Some(0));
+                }
+                state.status_msg = Some(crate::ui::StatusMsg::info(
+                    "Playlists refreshed".to_string(),
+                ));
+                false
+            }
+            FetchResult::PlaylistRefresh(Err(e)) => {
+                state.status_msg = Some(crate::ui::StatusMsg::error(format!(
+                    "Failed to refresh playlists: {e}"
+                )));
                 false
             }
             FetchResult::MoreTracks(Ok((mut new_tracks, total, cursor, page_items))) => {
@@ -954,7 +1184,48 @@ impl FetchCoordinator {
             FetchResult::MoreTracks(Err(e)) => {
                 self.pending_nav_down = false;
                 state.tracks_loading = false;
-                state.status_msg = Some(format!("Load more error: {e}"));
+                state.status_msg =
+                    Some(crate::ui::StatusMsg::error(format!("Load more error: {e}")));
+                false
+            }
+            FetchResult::MoreAlbums(Ok((mut new_albums, total))) => {
+                let advance = self.pending_nav_down;
+                self.pending_nav_down = false;
+                state.albums_total = total;
+                state.albums_offset += new_albums.len() as u32;
+                state.albums.append(&mut new_albums);
+                if advance {
+                    let sel = state.album_list.selected().unwrap_or(0);
+                    if sel + 1 < state.albums.len() {
+                        state.album_list.select(Some(sel + 1));
+                    }
+                }
+                false
+            }
+            FetchResult::MoreAlbums(Err(e)) => {
+                self.pending_nav_down = false;
+                state.status_msg =
+                    Some(crate::ui::StatusMsg::error(format!("Load more error: {e}")));
+                false
+            }
+            FetchResult::MoreShows(Ok((mut new_shows, total))) => {
+                let advance = self.pending_nav_down;
+                self.pending_nav_down = false;
+                state.shows_total = total;
+                state.shows_offset += new_shows.len() as u32;
+                state.shows.append(&mut new_shows);
+                if advance {
+                    let sel = state.show_list.selected().unwrap_or(0);
+                    if sel + 1 < state.shows.len() {
+                        state.show_list.select(Some(sel + 1));
+                    }
+                }
+                false
+            }
+            FetchResult::MoreShows(Err(e)) => {
+                self.pending_nav_down = false;
+                state.status_msg =
+                    Some(crate::ui::StatusMsg::error(format!("Load more error: {e}")));
                 false
             }
             FetchResult::LocalFolderTracks(Ok(tracks)) => {
@@ -976,7 +1247,7 @@ impl FetchCoordinator {
                 false
             }
             FetchResult::LocalFolderTracks(Err(e)) => {
-                state.status_msg = Some(format!("Error: {e}"));
+                state.status_msg = Some(crate::ui::StatusMsg::error(format!("Error: {e}")));
                 false
             }
         }

@@ -5,7 +5,7 @@ use crate::ui::{ActiveContent, Focus, SearchPanel};
 use std::sync::Arc;
 
 impl App {
-    pub async fn maybe_load_more(&mut self) {
+    pub fn maybe_load_more(&mut self) {
         if self.state.focus == Focus::Search {
             let should_load = self.state.search_results.as_ref().and_then(|sr| {
                 if sr.loading {
@@ -93,16 +93,19 @@ impl App {
             if len > 0
                 && selected >= len.saturating_sub(3)
                 && len < self.state.albums_total as usize
+                && self.fetcher.pending_pagination.is_none()
             {
                 let offset = self.state.albums_offset;
-                match self.spotify.fetch_saved_albums(offset).await {
-                    Ok((mut new_albums, total)) => {
-                        self.state.albums_total = total;
-                        self.state.albums_offset += new_albums.len() as u32;
-                        self.state.albums.append(&mut new_albums);
-                    }
-                    Err(e) => self.state.status_msg = Some(format!("Load more error: {e}")),
-                }
+                let spotify = Arc::clone(&self.spotify);
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                self.fetcher.pending_pagination = Some(rx);
+                tokio::spawn(async move {
+                    let result = spotify
+                        .fetch_saved_albums(offset)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(FetchResult::MoreAlbums(result));
+                });
             }
             return;
         }
@@ -110,17 +113,22 @@ impl App {
         if self.state.active_content == ActiveContent::Shows {
             let selected = self.state.show_list.selected().unwrap_or(0);
             let len = self.state.shows.len();
-            if len > 0 && selected >= len.saturating_sub(3) && len < self.state.shows_total as usize
+            if len > 0
+                && selected >= len.saturating_sub(3)
+                && len < self.state.shows_total as usize
+                && self.fetcher.pending_pagination.is_none()
             {
                 let offset = self.state.shows_offset;
-                match self.spotify.fetch_saved_shows(offset).await {
-                    Ok((mut new_shows, total)) => {
-                        self.state.shows_total = total;
-                        self.state.shows_offset += new_shows.len() as u32;
-                        self.state.shows.append(&mut new_shows);
-                    }
-                    Err(e) => self.state.status_msg = Some(format!("Load more error: {e}")),
-                }
+                let spotify = Arc::clone(&self.spotify);
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                self.fetcher.pending_pagination = Some(rx);
+                tokio::spawn(async move {
+                    let result = spotify
+                        .fetch_saved_shows(offset)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(FetchResult::MoreShows(result));
+                });
             }
             return;
         }
@@ -143,7 +151,9 @@ impl App {
             }
 
             self.state.tracks_loading = true;
-            self.state.status_msg = Some("Loading more tracks…".to_string());
+            self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                "Loading more tracks…".to_string(),
+            ));
             // Use tracks_api_offset (raw API item count) for pagination, not
             // tracks_offset (list length) — they diverge when items are deduped
             let offset = self.state.tracks_api_offset;
@@ -298,7 +308,7 @@ impl App {
     }
 
     #[cfg(feature = "album-art")]
-    pub async fn maybe_fetch_album_art(&mut self) {
+    pub fn maybe_fetch_album_art(&mut self) {
         #[cfg(windows)]
         let smtc_needs_art = self.integrations.smtc.is_some();
         #[cfg(not(windows))]
@@ -329,16 +339,24 @@ impl App {
         }
 
         let uri = self.current_track_uri.clone();
-        let Some(token) = self.spotify.get_access_token().await else {
-            return;
-        };
+        let spotify = Arc::clone(&self.spotify);
         let http = self.spotify.http_client();
         self.fetcher.last_art_uri = uri.clone();
 
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.fetcher.album_art_pending = Some(rx);
 
+        let event_tx = self.app_event_tx.clone();
         tokio::spawn(async move {
+            let Ok(Some(token)) = spotify.get_access_token().await else {
+                let retry_uri = uri.clone();
+                let _ = event_tx.send(crate::app::deferred::AppEvent::apply(move |app| {
+                    if app.fetcher.last_art_uri == retry_uri {
+                        app.fetcher.last_art_uri.clear();
+                    }
+                }));
+                return;
+            };
             let (endpoint, id, episode) = if let Some(id) = uri.strip_prefix("spotify:track:") {
                 ("tracks", id.to_string(), false)
             } else if let Some(id) = uri.strip_prefix("spotify:episode:") {

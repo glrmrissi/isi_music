@@ -243,16 +243,22 @@ impl CacheManager {
             };
 
             let search_entries: usize = conn
-                .query_row("SELECT COUNT(*) FROM search_cache", [], |r| r.get(0))
-                .unwrap_or(0);
+                .query_row("SELECT COUNT(*) FROM search_cache", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(0) as usize;
 
             let library_entries: usize = conn
-                .query_row("SELECT COUNT(*) FROM library_cache", [], |r| r.get(0))
-                .unwrap_or(0);
+                .query_row("SELECT COUNT(*) FROM library_cache", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(0) as usize;
 
             let lyrics_entries: usize = conn
-                .query_row("SELECT COUNT(*) FROM lyrics_cache", [], |r| r.get(0))
-                .unwrap_or(0);
+                .query_row("SELECT COUNT(*) FROM lyrics_cache", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap_or(0) as usize;
 
             CacheStats {
                 search_cache_entries: search_entries,

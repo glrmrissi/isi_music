@@ -18,14 +18,14 @@ fn click_to_list_index(
     cy: u16,
     total: usize,
     scroll_offset: usize,
+    insets: (u16, u16),
 ) -> Option<usize> {
     if total == 0 {
         return None;
     }
-    // Inner area: subtract 1px border on each side
-    let inner_x = rect.x + 1;
-    let inner_y = rect.y + 1;
-    let inner_h = rect.height.saturating_sub(2) as usize;
+    let (top, bottom) = insets;
+    let inner_y = rect.y + top;
+    let inner_h = rect.height.saturating_sub(top + bottom) as usize;
 
     if inner_h == 0 {
         return None;
@@ -33,7 +33,6 @@ fn click_to_list_index(
     if cy < inner_y || cy >= inner_y + inner_h as u16 {
         return None;
     }
-    let _ = inner_x;
     let _ = cx;
 
     let visible_row = (cy - inner_y) as usize;
@@ -50,6 +49,16 @@ fn fmt_seek(ms: u64) -> String {
     let m = secs / 60;
     let s = secs % 60;
     format!("{m:02}:{s:02}")
+}
+
+impl crate::App {
+    pub(super) fn list_insets(&self, widget: crate::utils::theme::UiWidget) -> (u16, u16) {
+        if self.state.compact_effective {
+            (0, 0)
+        } else {
+            self.ui.list_insets(widget)
+        }
+    }
 }
 
 #[cfg(test)]

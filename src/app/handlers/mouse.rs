@@ -5,26 +5,61 @@ use std::time::Instant;
 use crate::App;
 
 impl App {
-    pub async fn handle_mouse(&mut self, event: MouseEvent) -> Result<()> {
+    pub fn handle_mouse(&mut self, event: MouseEvent) -> Result<()> {
         use crate::ui::Focus;
         use crate::utils::theme::UiWidget;
 
         match event.kind {
-            MouseEventKind::ScrollDown => {
-                for _ in 0..3 {
-                    self.dispatch(crate::keybinds::Action::ScrollDown).await;
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let up = matches!(event.kind, MouseEventKind::ScrollUp);
+                let inside_panel = self.settings_panel.as_ref().is_some_and(|p| {
+                    p.visible
+                        && p.panel_rect
+                            .get()
+                            .contains((event.column, event.row).into())
+                });
+                if inside_panel {
+                    if let Some(p) = self.settings_panel.as_mut() {
+                        match p.focused_section {
+                            crate::ui::options::SettingsSection::Help => {
+                                p.help_scroll = if up {
+                                    p.help_scroll.saturating_sub(1)
+                                } else {
+                                    p.help_scroll + 1
+                                };
+                            }
+                            _ => p.nav_items(if up { -1 } else { 1 }),
+                        }
+                    }
+                    return Ok(());
                 }
-            }
-            MouseEventKind::ScrollUp => {
                 for _ in 0..3 {
-                    self.dispatch(crate::keybinds::Action::ScrollUp).await;
+                    self.dispatch(if up {
+                        crate::keybinds::Action::ScrollUp
+                    } else {
+                        crate::keybinds::Action::ScrollDown
+                    });
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 let (cx, cy) = (event.column, event.row);
 
-                // Don't process clicks when settings panel is open
-                if self.settings_panel.as_ref().is_some_and(|p| p.visible) {
+                if let Some(rect) = self
+                    .settings_panel
+                    .as_ref()
+                    .filter(|p| p.visible)
+                    .map(|p| p.panel_rect.get())
+                {
+                    if rect.contains((cx, cy).into()) {
+                        return Ok(());
+                    }
+                    if let Some(p) = self.settings_panel.as_mut() {
+                        p.visible = false;
+                        p.save_config();
+                    }
+                    self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                        "Settings panel closed".to_string(),
+                    ));
                     return Ok(());
                 }
 
@@ -57,8 +92,10 @@ impl App {
                                     self.player_mgr.playing_started_at = Some(Instant::now());
                                 }
                                 let _ = self.seek_tx.send(new_pos as u32);
-                                self.state.status_msg =
-                                    Some(format!("Seek to {}", super::fmt_seek(new_pos)));
+                                self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
+                                    "Seek to {}",
+                                    super::fmt_seek(new_pos)
+                                )));
                             }
                         }
                     }
@@ -68,7 +105,7 @@ impl App {
 
                 // Click on header → toggle play/pause (no double-click)
                 if matches!(widget, Some(UiWidget::Header | UiWidget::Search)) {
-                    self.dispatch(crate::keybinds::Action::PlayPause).await;
+                    self.dispatch(crate::keybinds::Action::PlayPause);
                     self.last_click_time = None;
                     return Ok(());
                 }
@@ -92,12 +129,14 @@ impl App {
                     Some(UiWidget::Library) => {
                         if let Some(rect) = self.state.widget_rects.get(&UiWidget::Library) {
                             let offset = self.state.library_list.offset();
+                            let insets = self.list_insets(UiWidget::Library);
                             if let Some(idx) = super::click_to_list_index(
                                 rect,
                                 cx,
                                 cy,
                                 self.state.library_items.len(),
                                 offset,
+                                insets,
                             ) {
                                 self.state.library_list.select(Some(idx));
                             }
@@ -107,8 +146,9 @@ impl App {
                         if let Some(rect) = self.state.widget_rects.get(&UiWidget::Playlists) {
                             let total = self.state.playlists.len();
                             let offset = self.state.playlist_list.offset();
+                            let insets = self.list_insets(UiWidget::Playlists);
                             if let Some(idx) =
-                                super::click_to_list_index(rect, cx, cy, total, offset)
+                                super::click_to_list_index(rect, cx, cy, total, offset, insets)
                             {
                                 self.state.playlist_list.select(Some(idx));
                             }
@@ -118,8 +158,9 @@ impl App {
                         if let Some(rect) = self.state.widget_rects.get(&UiWidget::Queue) {
                             let total = self.state.queue_items.len();
                             let offset = self.state.queue_list.offset();
+                            let insets = self.list_insets(UiWidget::Queue);
                             if let Some(idx) =
-                                super::click_to_list_index(rect, cx, cy, total, offset)
+                                super::click_to_list_index(rect, cx, cy, total, offset, insets)
                             {
                                 self.state.queue_list.select(Some(idx));
                             }
@@ -129,40 +170,41 @@ impl App {
                         if let Some(rect) =
                             self.state.widget_rects.get(&UiWidget::MainContent).copied()
                         {
+                            let insets = self.list_insets(UiWidget::MainContent);
                             match self.state.active_content {
                                 crate::ui::ActiveContent::Tracks => {
                                     let total = self.state.sorted_track_indices.len();
                                     let offset = self.state.track_list.offset();
-                                    if let Some(idx) =
-                                        super::click_to_list_index(&rect, cx, cy, total, offset)
-                                    {
+                                    if let Some(idx) = super::click_to_list_index(
+                                        &rect, cx, cy, total, offset, insets,
+                                    ) {
                                         self.state.track_list.select(Some(idx));
                                     }
                                 }
                                 crate::ui::ActiveContent::Albums => {
                                     let total = self.state.albums.len();
                                     let offset = self.state.album_list.offset();
-                                    if let Some(idx) =
-                                        super::click_to_list_index(&rect, cx, cy, total, offset)
-                                    {
+                                    if let Some(idx) = super::click_to_list_index(
+                                        &rect, cx, cy, total, offset, insets,
+                                    ) {
                                         self.state.album_list.select(Some(idx));
                                     }
                                 }
                                 crate::ui::ActiveContent::Artists => {
                                     let total = self.state.artists.len();
                                     let offset = self.state.artist_list.offset();
-                                    if let Some(idx) =
-                                        super::click_to_list_index(&rect, cx, cy, total, offset)
-                                    {
+                                    if let Some(idx) = super::click_to_list_index(
+                                        &rect, cx, cy, total, offset, insets,
+                                    ) {
                                         self.state.artist_list.select(Some(idx));
                                     }
                                 }
                                 crate::ui::ActiveContent::Shows => {
                                     let total = self.state.shows.len();
                                     let offset = self.state.show_list.offset();
-                                    if let Some(idx) =
-                                        super::click_to_list_index(&rect, cx, cy, total, offset)
-                                    {
+                                    if let Some(idx) = super::click_to_list_index(
+                                        &rect, cx, cy, total, offset, insets,
+                                    ) {
                                         self.state.show_list.select(Some(idx));
                                     }
                                 }
@@ -175,7 +217,7 @@ impl App {
 
                 // Double-click → activate (Enter)
                 if should_enter {
-                    self.handle_enter().await;
+                    self.handle_enter();
                     self.last_click_time = None;
                 } else {
                     self.last_click_time = Some(now);
