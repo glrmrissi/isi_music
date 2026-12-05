@@ -111,6 +111,7 @@ impl StatusMsg {
 pub struct Osd {
     pub text: String,
     pub detail: Option<String>,
+    pub bar: Option<(u16, u16)>,
     pub created: std::time::Instant,
 }
 
@@ -119,8 +120,14 @@ impl Osd {
         Self {
             text: text.into(),
             detail,
+            bar: None,
             created: std::time::Instant::now(),
         }
+    }
+
+    pub fn with_bar(mut self, value: u16, max: u16) -> Self {
+        self.bar = Some((value, max));
+        self
     }
 
     pub fn is_expired(&self) -> bool {

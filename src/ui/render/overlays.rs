@@ -311,14 +311,20 @@ impl Ui {
         let Some(osd) = &state.osd else {
             return;
         };
+        const BAR_WIDTH: usize = 16;
         let text_w = osd
             .detail
             .as_ref()
             .map(|d| d.chars().count())
             .unwrap_or(0)
             .max(osd.text.chars().count()) as u16;
-        let width = (text_w + 4).clamp(14, 50).min(area.width);
-        let height = if osd.detail.is_some() { 4 } else { 3 };
+        let bar_w = if osd.bar.is_some() {
+            (BAR_WIDTH + 5) as u16
+        } else {
+            0
+        };
+        let width = (text_w.max(bar_w) + 4).clamp(14, 50).min(area.width);
+        let height = 3 + osd.bar.is_some() as u16 + osd.detail.is_some() as u16;
         if area.width < width + 2 || area.height < height + 2 {
             return;
         }
@@ -341,6 +347,47 @@ impl Ui {
                 .fg(self.theme.text_primary)
                 .add_modifier(Modifier::BOLD),
         ))];
+        if let Some((value, max)) = osd.bar {
+            const PARTIALS: [char; 7] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+            let frac = if max == 0 {
+                0.0
+            } else {
+                (value as f64 / max as f64).clamp(0.0, 1.0)
+            };
+            let eighths = (frac * BAR_WIDTH as f64 * 8.0).round() as usize;
+            let full_cells = (eighths / 8).min(BAR_WIDTH);
+            let rem = if full_cells >= BAR_WIDTH {
+                0
+            } else {
+                eighths % 8
+            };
+            let empty_cells = BAR_WIDTH - full_cells - usize::from(rem > 0);
+
+            let mut spans = vec![Span::raw(" ".to_string())];
+            if full_cells > 0 {
+                spans.push(Span::styled(
+                    "█".repeat(full_cells),
+                    Style::default().fg(self.theme.accent_color),
+                ));
+            }
+            if rem > 0 {
+                spans.push(Span::styled(
+                    PARTIALS[rem - 1].to_string(),
+                    Style::default().fg(self.theme.accent_color),
+                ));
+            }
+            if empty_cells > 0 {
+                spans.push(Span::styled(
+                    "░".repeat(empty_cells),
+                    Style::default().fg(self.theme.border_subtle),
+                ));
+            }
+            spans.push(Span::styled(
+                format!(" {value}%"),
+                Style::default().fg(self.theme.text_primary),
+            ));
+            lines.push(Line::from(spans));
+        }
         if let Some(detail) = &osd.detail {
             lines.push(Line::from(Span::styled(
                 format!(" {detail}"),
