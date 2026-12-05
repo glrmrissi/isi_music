@@ -26,7 +26,7 @@ fn scroll_down(state: &mut ListState, len: usize) {
 
 impl UiState {
     pub fn push_nav(&mut self) {
-        if self.nav_stack.len() >= 3 {
+        if self.nav_stack.len() >= 10 {
             self.nav_stack.remove(0);
         }
         let entry = NavEntry {

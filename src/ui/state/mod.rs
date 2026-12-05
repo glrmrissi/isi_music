@@ -58,6 +58,101 @@ pub enum CompactItem {
     PlaylistItem(usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StatusLevel {
+    Info,
+    Error,
+    Action,
+}
+
+#[derive(Debug, Clone)]
+pub struct StatusMsg {
+    pub text: String,
+    pub level: StatusLevel,
+    pub created: std::time::Instant,
+}
+
+impl StatusMsg {
+    pub fn info(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            level: StatusLevel::Info,
+            created: std::time::Instant::now(),
+        }
+    }
+
+    pub fn error(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            level: StatusLevel::Error,
+            created: std::time::Instant::now(),
+        }
+    }
+
+    pub fn action(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            level: StatusLevel::Action,
+            created: std::time::Instant::now(),
+        }
+    }
+
+    pub fn is_expired(&self) -> bool {
+        let ttl = match self.level {
+            StatusLevel::Info => std::time::Duration::from_secs(6),
+            StatusLevel::Error => std::time::Duration::from_secs(15),
+            StatusLevel::Action => std::time::Duration::from_secs(60),
+        };
+        self.created.elapsed() > ttl
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ConfirmAction {
+    DeletePlaylist,
+    ClearAllCache,
+    DisconnectLastfm,
+    RemoveFromPlaylist,
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfirmDialog {
+    pub title: String,
+    pub action: ConfirmAction,
+    pub yes_selected: bool,
+    pub target_id: Option<String>,
+    pub track_uri: Option<String>,
+}
+
+impl ConfirmDialog {
+    pub fn new(title: impl Into<String>, action: ConfirmAction) -> Self {
+        Self {
+            title: title.into(),
+            action,
+            yes_selected: false,
+            target_id: None,
+            track_uri: None,
+        }
+    }
+
+    pub fn with_target_id(mut self, id: impl Into<String>) -> Self {
+        self.target_id = Some(id.into());
+        self
+    }
+
+    pub fn with_track_uri(mut self, uri: impl Into<String>) -> Self {
+        self.track_uri = Some(uri.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AddToPlaylistEntry {
+    pub uri: String,
+    pub name: String,
+    pub total_tracks: u32,
+}
+
 #[derive(Clone)]
 pub struct NavEntry {
     pub active_content: ActiveContent,
@@ -153,7 +248,7 @@ pub struct UiState {
     #[cfg(feature = "album-art")]
     pub album_art: Option<super::AlbumArtData>,
     pub playback: super::PlaybackState,
-    pub status_msg: Option<String>,
+    pub status_msg: Option<StatusMsg>,
     pub search_query: String,
     pub search_active: bool,
     pub quick_search_active: bool,
@@ -177,17 +272,23 @@ pub struct UiState {
     pub nav_stack: Vec<NavEntry>,
     pub add_to_playlist_mode: bool,
     pub add_to_playlist_list: ListState,
+    pub add_to_playlist_entries: Vec<AddToPlaylistEntry>,
     pub command_mode: bool,
     pub command_buffer: String,
     pub loading: bool,
-    pub delete_playlist_confirm: bool,
-    pub delete_playlist_target: Option<String>,
+    pub confirm: Option<ConfirmDialog>,
     pub lastfm_connected: bool,
     pub lastfm_pending: bool,
     pub spotify_pending: bool,
     pub first_run: bool,
     pub spotify_authenticated: bool,
     pub spotify_enabled: bool,
+    pub search_history: std::collections::VecDeque<String>,
+    pub history_idx: Option<usize>,
+    pub history_stash: String,
+    pub last_filter: String,
+    pub pre_filter_selection: Option<usize>,
+    pub pre_search_focus: Option<Focus>,
     /// Library entries shown in the left panel (filtered when Spotify is disabled).
     pub library_items: &'static [&'static str],
     pub widget_rects: HashMap<UiWidget, ratatui::layout::Rect>,
@@ -257,19 +358,47 @@ impl UiState {
             nav_stack: Vec::new(),
             add_to_playlist_mode: false,
             add_to_playlist_list: ListState::default(),
+            add_to_playlist_entries: Vec::new(),
             command_mode: false,
             command_buffer: String::new(),
             loading: false,
-            delete_playlist_confirm: false,
-            delete_playlist_target: None,
+            confirm: None,
             lastfm_connected: false,
             lastfm_pending: false,
             spotify_pending: false,
             first_run: false,
             spotify_authenticated: false,
             spotify_enabled: true,
+            search_history: std::collections::VecDeque::new(),
+            history_idx: None,
+            history_stash: String::new(),
+            last_filter: String::new(),
+            pre_filter_selection: None,
+            pre_search_focus: None,
             library_items: crate::ui::LIBRARY_ITEMS,
             widget_rects: HashMap::new(),
+        }
+    }
+
+    /// Clears only transient Info messages; Error/Action persist until
+    /// replaced or expired by `expire_status`.
+    pub fn clear_transient_status(&mut self) {
+        if self
+            .status_msg
+            .as_ref()
+            .is_some_and(|m| m.level == StatusLevel::Info)
+        {
+            self.status_msg = None;
+        }
+    }
+
+    /// Clears a status message past its TTL. Returns true if cleared.
+    pub fn expire_status(&mut self) -> bool {
+        if self.status_msg.as_ref().is_some_and(|m| m.is_expired()) {
+            self.status_msg = None;
+            true
+        } else {
+            false
         }
     }
 

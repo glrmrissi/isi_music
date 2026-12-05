@@ -25,7 +25,16 @@ impl Keybinds {
             let mut combos = Vec::new();
             for ks in *key_strs {
                 if let Some(kc) = parse_key_combo(ks) {
-                    action_for.insert(kc.clone(), *action);
+                    if let Some(prev) = action_for.insert(kc.clone(), *action)
+                        && prev != *action
+                    {
+                        tracing::warn!(
+                            "Default keybind conflict: '{ks}' bound to both {prev:?} and {action:?}; keeping {action:?}"
+                        );
+                        if let Some(prev_combos) = keys_for.get_mut(&prev) {
+                            prev_combos.retain(|c| c != &kc);
+                        }
+                    }
                     combos.push(kc);
                 }
             }
@@ -94,7 +103,16 @@ impl Keybinds {
                 let mut new_combos = Vec::new();
                 for ks in &key_strs {
                     if let Some(kc) = parse_key_combo(ks) {
-                        result.action_for.insert(kc.clone(), action);
+                        if let Some(prev) = result.action_for.insert(kc.clone(), action)
+                            && prev != action
+                        {
+                            tracing::warn!(
+                                "Keybind conflict: '{ks}' for '{name}' overrides {prev:?}"
+                            );
+                            if let Some(prev_combos) = result.keys_for.get_mut(&prev) {
+                                prev_combos.retain(|c| c != &kc);
+                            }
+                        }
                         new_combos.push(kc);
                     } else {
                         tracing::warn!("Invalid key combo '{}' for action '{}'", ks, name);

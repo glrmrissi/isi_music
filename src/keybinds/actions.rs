@@ -48,6 +48,8 @@ pub enum Action {
     FocusTracks,
     FocusQueue,
     JumpToPlaying,
+    SearchNextMatch,
+    SearchPrevMatch,
 }
 
 impl Action {
@@ -64,7 +66,7 @@ impl Action {
             ("seek_middle", &["5"], SeekMiddle),
             ("toggle_shuffle", &["s"], ToggleShuffle),
             ("cycle_repeat", &["r"], CycleRepeat),
-            ("toggle_radio", &["´"], ToggleRadio),
+            ("toggle_radio", &["R"], ToggleRadio),
             ("recommendations", &["alt+r"], GetRecommendations),
             ("like_track", &["l"], LikeTrack),
             ("add_to_queue", &["a"], AddToQueue),
@@ -102,6 +104,8 @@ impl Action {
             ("focus_tracks", &["3"], FocusTracks),
             ("focus_queue", &["4"], FocusQueue),
             ("jump_to_playing", &["c"], JumpToPlaying),
+            ("search_next_match", &[";"], SearchNextMatch),
+            ("search_prev_match", &[","], SearchPrevMatch),
         ]
     }
 }

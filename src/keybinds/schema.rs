@@ -1,15 +1,15 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use super::actions::Action;
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct KeybindsToml {
-    pub(crate) playback: Option<HashMap<String, KeySpec>>,
-    pub(crate) navigation: Option<HashMap<String, KeySpec>>,
-    pub(crate) modes: Option<HashMap<String, KeySpec>>,
-    pub(crate) actions: Option<HashMap<String, KeySpec>>,
+    pub(crate) playback: Option<BTreeMap<String, KeySpec>>,
+    pub(crate) navigation: Option<BTreeMap<String, KeySpec>>,
+    pub(crate) modes: Option<BTreeMap<String, KeySpec>>,
+    pub(crate) actions: Option<BTreeMap<String, KeySpec>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,7 +74,9 @@ impl KeybindsTomlOutput {
                 | Action::FocusPlaylists
                 | Action::FocusTracks
                 | Action::FocusQueue
-                | Action::JumpToPlaying => navigation.push(entry),
+                | Action::JumpToPlaying
+                | Action::SearchNextMatch
+                | Action::SearchPrevMatch => navigation.push(entry),
                 Action::Search
                 | Action::QuickSearch
                 | Action::Help
