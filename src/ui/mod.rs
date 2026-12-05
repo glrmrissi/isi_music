@@ -1,6 +1,7 @@
 pub mod layout;
 pub mod local_tree;
 pub mod options;
+pub mod palette;
 pub mod playback;
 pub mod render;
 pub mod search;

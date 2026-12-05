@@ -1444,3 +1444,80 @@ fn resource_regression_cancel_all_pending_drops_local_scan_receiver() {
     assert!(fetcher.local_scan_rx.is_none());
     assert!(tx.send(Vec::new()).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// Command palette, help overlay and OSD
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn command_prompt_opens_palette_with_hints() {
+    let mut app = App::new_for_test().await;
+    assert!(!app.state.command_mode);
+
+    app.dispatch(Action::CommandPrompt);
+
+    assert!(app.state.command_mode);
+    assert_eq!(app.state.palette_selected, 0);
+    assert_eq!(
+        app.state.palette_hints.len(),
+        crate::ui::palette::entries().len()
+    );
+}
+
+#[tokio::test]
+async fn palette_enter_executes_selected_action() {
+    let mut app = App::new_for_test().await;
+    let mut mock = Box::new(MockPlayer::new(Arc::default(), Arc::default()));
+    mock.shuffle = false;
+    app.player_mgr.player = Some(mock);
+    app.state.playback.shuffle = false;
+    app.dispatch(Action::CommandPrompt);
+
+    for c in "shuffle".chars() {
+        app.handle_command_mode_key(
+            crossterm::event::KeyCode::Char(c),
+            crossterm::event::KeyModifiers::NONE,
+        );
+    }
+    app.handle_command_mode_key(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    );
+
+    assert!(!app.state.command_mode);
+    assert!(app.state.command_buffer.is_empty());
+    assert!(app.state.playback.shuffle);
+}
+
+#[tokio::test]
+async fn palette_prefix_entry_prefills_buffer() {
+    let mut app = App::new_for_test().await;
+    app.dispatch(Action::CommandPrompt);
+
+    for c in "create playlist".chars() {
+        app.handle_command_mode_key(
+            crossterm::event::KeyCode::Char(c),
+            crossterm::event::KeyModifiers::NONE,
+        );
+    }
+    app.handle_command_mode_key(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    );
+
+    assert!(app.state.command_mode);
+    assert_eq!(app.state.command_buffer, "newplaylist ");
+}
+
+#[tokio::test]
+async fn palette_escape_cancels() {
+    let mut app = App::new_for_test().await;
+    app.dispatch(Action::CommandPrompt);
+    app.handle_command_mode_key(
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    );
+
+    assert!(!app.state.command_mode);
+    assert!(app.state.command_buffer.is_empty());
+}

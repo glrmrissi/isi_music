@@ -45,23 +45,75 @@ impl App {
         match code {
             KeyCode::Enter => {
                 let cmd = self.state.command_buffer.trim().to_string();
-                self.state.command_mode = false;
-                self.state.command_buffer.clear();
-                self.handle_command(&cmd);
+                if cmd.is_empty() {
+                    self.state.command_mode = false;
+                    self.state.command_buffer.clear();
+                    return;
+                }
+                let has_legacy_args = cmd.split_whitespace().next().is_some_and(|w| {
+                    matches!(
+                        w,
+                        "play" | "open" | "ap" | "addtoplaylist" | "newplaylist" | "createplaylist"
+                    )
+                }) && cmd.split_whitespace().count() > 1;
+                if has_legacy_args {
+                    self.state.command_mode = false;
+                    self.state.command_buffer.clear();
+                    self.handle_command(&cmd);
+                    return;
+                }
+                let filtered = crate::ui::palette::filter_entries(&self.state.command_buffer);
+                let selected = filtered
+                    .get(self.state.palette_selected)
+                    .map(|(idx, _)| *idx);
+                match selected {
+                    Some(idx) => {
+                        let entry = &crate::ui::palette::entries()[idx];
+                        if let Some(action) = entry.action {
+                            self.state.command_mode = false;
+                            self.state.command_buffer.clear();
+                            self.dispatch(action);
+                        } else if let Some(prefix) = entry.prefix {
+                            self.state.command_buffer = prefix.to_string();
+                            self.state.palette_selected = 0;
+                        }
+                    }
+                    None => {
+                        self.state.command_mode = false;
+                        self.state.command_buffer.clear();
+                        self.handle_command(&cmd);
+                    }
+                }
             }
             KeyCode::Esc => {
                 self.state.command_mode = false;
                 self.state.command_buffer.clear();
                 self.state.status_msg = Some(crate::ui::StatusMsg::info("Cancelled".to_string()));
             }
+            KeyCode::Up => {
+                let len = crate::ui::palette::filter_entries(&self.state.command_buffer).len();
+                if len > 0 {
+                    let i = self.state.palette_selected;
+                    self.state.palette_selected = if i == 0 { len - 1 } else { i - 1 };
+                }
+            }
+            KeyCode::Down => {
+                let len = crate::ui::palette::filter_entries(&self.state.command_buffer).len();
+                if len > 0 {
+                    let i = self.state.palette_selected;
+                    self.state.palette_selected = if i >= len - 1 { 0 } else { i + 1 };
+                }
+            }
             KeyCode::Backspace => {
                 self.state.command_buffer.pop();
+                self.state.palette_selected = 0;
             }
             KeyCode::Char(c)
                 if c.is_ascii()
                     && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 self.state.command_buffer.push(c);
+                self.state.palette_selected = 0;
             }
             _ => {}
         }

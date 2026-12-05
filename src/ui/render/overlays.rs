@@ -205,4 +205,92 @@ impl Ui {
 
         frame.render_stateful_widget(list, area, &mut list_state);
     }
+
+    pub fn render_command_palette(&self, frame: &mut Frame, state: &mut UiState, area: Rect) {
+        let block = self.build_panel_block(UiWidget::MainContent, true, "Commands");
+        let filtered = crate::ui::palette::filter_entries(&state.command_buffer);
+        let entries = crate::ui::palette::entries();
+
+        let mut items: Vec<ListItem> = Vec::new();
+        let mut last_cat = "";
+        for (idx, _) in filtered.iter() {
+            let e = &entries[*idx];
+            if e.category != last_cat {
+                last_cat = e.category;
+                items.push(ListItem::new(Line::from(Span::styled(
+                    format!(" {}", e.category),
+                    Style::default()
+                        .fg(self.theme.text_secondary)
+                        .add_modifier(Modifier::BOLD),
+                ))));
+            }
+            let hint = state.palette_hints.get(*idx).cloned().unwrap_or_default();
+            let title = format!("  {} ", e.title);
+            let detail = if e.detail.is_empty() {
+                String::new()
+            } else {
+                format!(" - {}", e.detail)
+            };
+            let width = area.width.saturating_sub(4) as usize;
+            let left_len = title.chars().count() + detail.chars().count();
+            let pad = width.saturating_sub(left_len + hint.chars().count());
+            let mut spans = vec![
+                Span::styled(title, Style::default().fg(self.theme.text_primary)),
+                Span::styled(detail, Style::default().fg(self.theme.text_secondary)),
+            ];
+            if !hint.is_empty() {
+                spans.push(Span::raw(" ".repeat(pad)));
+                spans.push(Span::styled(
+                    format!("{hint} "),
+                    Style::default().fg(self.theme.accent_color),
+                ));
+            }
+            items.push(ListItem::new(Line::from(spans)));
+        }
+
+        if items.is_empty() {
+            items.push(ListItem::new(Line::from(Span::styled(
+                "  No matching command",
+                Style::default().fg(self.theme.text_secondary),
+            ))));
+        }
+
+        let list = List::new(items)
+            .block(block)
+            .highlight_style(
+                Style::default()
+                    .bg(self.theme.highlight_bg)
+                    .fg(self.theme.primary)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol(self.theme.highlight_symbol.as_str());
+
+        let mut list_state = ListState::default();
+        if !filtered.is_empty() {
+            let headers_before = count_headers_before(&filtered, entries, state.palette_selected);
+            list_state.select(Some(state.palette_selected + headers_before));
+        }
+
+        frame.render_stateful_widget(list, area, &mut list_state);
+    }
+}
+
+fn count_headers_before(
+    filtered: &[(usize, i64)],
+    entries: &[crate::ui::palette::PaletteEntry],
+    selected: usize,
+) -> usize {
+    let mut headers: usize = 0;
+    let mut last_cat = "";
+    for (pos, (idx, _)) in filtered.iter().enumerate() {
+        if pos > selected {
+            break;
+        }
+        let cat = entries[*idx].category;
+        if cat != last_cat {
+            last_cat = cat;
+            headers += 1;
+        }
+    }
+    headers
 }

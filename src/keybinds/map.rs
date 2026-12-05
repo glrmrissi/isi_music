@@ -197,6 +197,16 @@ impl Keybinds {
         self.action_for.get(&combo).copied()
     }
 
+    pub fn hint_for(&self, action: Action) -> String {
+        let Some(keys) = self.keys_for.get(&action) else {
+            return String::new();
+        };
+        keys.iter()
+            .map(key_combo_to_string)
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
     pub fn format_help_text(&self) -> Vec<(String, Vec<String>)> {
         let categories: &[(&str, &[Action])] = &[
             (

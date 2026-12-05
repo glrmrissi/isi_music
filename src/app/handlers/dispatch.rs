@@ -473,6 +473,15 @@ impl App {
             A::CommandPrompt => {
                 self.state.command_mode = true;
                 self.state.command_buffer.clear();
+                self.state.palette_selected = 0;
+                self.state.palette_hints = crate::ui::palette::entries()
+                    .iter()
+                    .map(|e| {
+                        e.action
+                            .map(|a| self.keybinds.hint_for(a))
+                            .unwrap_or_default()
+                    })
+                    .collect();
             }
             A::DeletePlaylist => {
                 if self.state.focus == crate::ui::Focus::Playlists {
