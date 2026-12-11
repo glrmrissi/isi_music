@@ -414,7 +414,13 @@ fn save_credential_in(dir: &Path, legacy_dir: Option<&Path>, name: &str, value: 
         return false;
     }
     if let Some(legacy_dir) = legacy_dir {
-        let _ = std::fs::remove_file(legacy_dir.join(name));
+        let legacy = legacy_dir.join(name);
+        // On Windows, data_local_dir and cache_dir resolve to the same
+        // directory; removing the "legacy" path would delete the file just
+        // written.
+        if legacy != path {
+            let _ = std::fs::remove_file(legacy);
+        }
     }
     true
 }
@@ -640,6 +646,23 @@ mod tests {
         );
         clear_credential_in(data.path(), None, "tok");
         assert_eq!(load_credential_in(data.path(), None, "tok"), None);
+    }
+
+    #[test]
+    fn save_credential_keeps_file_when_legacy_dir_is_same_dir() {
+        let data = tempfile::TempDir::new().unwrap();
+
+        assert!(save_credential_in(
+            data.path(),
+            Some(data.path()),
+            "tok",
+            "tok123"
+        ));
+
+        assert_eq!(
+            std::fs::read_to_string(data.path().join("tok")).unwrap(),
+            "tok123"
+        );
     }
 
     #[test]
