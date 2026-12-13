@@ -1943,7 +1943,7 @@ dependencies = [
 
 [[package]]
 name = "isi-music"
-version = "2.3.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "arboard",
