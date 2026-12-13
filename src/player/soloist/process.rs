@@ -184,6 +184,14 @@ pub async fn store_api_key(key: &str) -> Result<()> {
         }
         bail!("soloist setup-api-key failed: {stderr}");
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let key_file = binary::data_dir().join("credentials").join("api_key");
+        if key_file.exists() {
+            let _ = std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600));
+        }
+    }
     Ok(())
 }
 
@@ -237,7 +245,11 @@ pub async fn run_pair_mode() -> Result<()> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .context("spawning soloist pair mode")?;
-    let res = tokio::time::timeout(std::time::Duration::from_secs(120), child.wait_with_output()).await;
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        child.wait_with_output(),
+    )
+    .await;
     match res {
         Ok(Ok(out)) if out.status.success() => {
             println!("Pairing completed; the session is stored. You can start isi-music now.");

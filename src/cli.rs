@@ -114,8 +114,14 @@ pub(crate) async fn run_soloist_setup(cfg: &mut crate::config::AppConfig) -> Res
     );
     println!("{}", bl!("  is blocked by Spotify's audio key phase-out."));
     println!("{}", bl!(""));
-    println!("{}", bl!("  You need a Spotify Soloist API key (requires Premium):"));
-    println!("{}", bl!("  1. Log in at developer.spotify.com/dashboard/soloist"));
+    println!(
+        "{}",
+        bl!("  You need a Spotify Soloist API key (requires Premium):")
+    );
+    println!(
+        "{}",
+        bl!("  1. Log in at developer.spotify.com/dashboard/soloist")
+    );
     println!("{}", bl!("  2. Generate your personal key there"));
     println!("{RED}└───────────────────────────────────────────────────────────────┘{RESET}\n");
 
@@ -170,7 +176,9 @@ pub(crate) async fn run_soloist_setup(cfg: &mut crate::config::AppConfig) -> Res
     println!("Streaming backend set to 'soloist' in config.toml.");
     println!();
     if crate::player::soloist::process::soloist_process_running() {
-        println!("{YELLOW}Pairing: close isi-music and re-run 'isi-music setup-soloist' to pair.{RESET}");
+        println!(
+            "{YELLOW}Pairing: close isi-music and re-run 'isi-music setup-soloist' to pair.{RESET}"
+        );
     } else {
         let pair_now = dialoguer::Confirm::with_theme(&theme)
             .with_prompt("Pair the device now? (select 'isi-music' in the Spotify app)")
@@ -184,7 +192,9 @@ pub(crate) async fn run_soloist_setup(cfg: &mut crate::config::AppConfig) -> Res
             }
         } else {
             println!("{YELLOW}{BOLD}One-time pairing step:{RESET} start isi-music, then open the");
-            println!("{YELLOW}Spotify app on the same network and select the 'isi-music' device.{RESET}");
+            println!(
+                "{YELLOW}Spotify app on the same network and select the 'isi-music' device.{RESET}"
+            );
             println!("Credentials persist; you only do this once.");
         }
     }

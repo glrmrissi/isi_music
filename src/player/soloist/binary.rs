@@ -5,6 +5,17 @@ use chrono::{NaiveDate, Utc};
 use tracing::{info, warn};
 
 const CDN_BASE: &str = "https://soloist-builds.spotifycdn.com";
+
+pub static DOWNLOAD_IN_PROGRESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct DownloadGuard;
+
+impl Drop for DownloadGuard {
+    fn drop(&mut self) {
+        DOWNLOAD_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 const BUILD_LIFETIME_DAYS: i64 = 90;
 const REFRESH_THRESHOLD_DAYS: i64 = 14;
 
@@ -29,6 +40,36 @@ pub fn binary_path() -> Result<PathBuf> {
         "soloist"
     };
     Ok(binary_dir()?.join(name))
+}
+
+pub fn pin_path() -> Result<PathBuf> {
+    Ok(binary_dir()?.join("soloist.sha256"))
+}
+
+pub async fn sha256_file(path: &std::path::Path) -> Result<String> {
+    use sha2::Digest;
+    let bytes = tokio::fs::read(path)
+        .await
+        .with_context(|| format!("reading {} for hashing", path.display()))?;
+    let digest = sha2::Sha256::digest(&bytes);
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+async fn read_pin() -> Option<String> {
+    let path = pin_path().ok()?;
+    let text = tokio::fs::read_to_string(path).await.ok()?;
+    let hash = text.trim().to_string();
+    if hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hash)
+    } else {
+        None
+    }
+}
+
+async fn write_pin(hash: &str) {
+    if let Ok(path) = pin_path() {
+        let _ = tokio::fs::write(path, format!("{hash}\n")).await;
+    }
 }
 
 fn archive_name() -> Result<&'static str> {
@@ -189,6 +230,8 @@ async fn install_bytes(bytes: &[u8]) -> Result<PathBuf> {
 
 async fn download_and_install(http: &reqwest::Client) -> Result<PathBuf> {
     info!("Downloading latest soloist build");
+    DOWNLOAD_IN_PROGRESS.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _guard = DownloadGuard;
     let archive = download_archive(http).await?;
     let bytes = extract_binary(&archive)?;
     if bytes.len() < 1_000_000 {
@@ -196,7 +239,20 @@ async fn download_and_install(http: &reqwest::Client) -> Result<PathBuf> {
     }
     let path = install_bytes(&bytes).await?;
     match probe(&path).await {
-        BinaryStatus::Ready { .. } | BinaryStatus::ExpiringSoon { .. } => Ok(path),
+        BinaryStatus::Ready { .. } | BinaryStatus::ExpiringSoon { .. } => {
+            if let Ok(hash) = sha256_file(&path).await {
+                let previous = read_pin().await;
+                match &previous {
+                    Some(old) if *old != hash => {
+                        warn!("soloist binary updated: sha256 changed {old} -> {hash}");
+                    }
+                    None => {}
+                    _ => {}
+                }
+                write_pin(&hash).await;
+            }
+            Ok(path)
+        }
         other => bail!("freshly installed soloist failed verification: {other:?}"),
     }
 }
@@ -209,7 +265,21 @@ pub enum EnsureOutcome {
 
 pub async fn ensure_binary(http: &reqwest::Client) -> Result<EnsureOutcome> {
     let path = binary_path()?;
-    let st = probe(&path).await;
+    let mut st = probe(&path).await;
+    if matches!(
+        st,
+        BinaryStatus::Ready { .. } | BinaryStatus::ExpiringSoon { .. }
+    ) && let Ok(hash) = sha256_file(&path).await
+    {
+        match read_pin().await {
+            Some(pin) if pin != hash => {
+                warn!("soloist binary on disk does not match pinned sha256; treating as tampered");
+                st = BinaryStatus::Broken;
+            }
+            None => write_pin(&hash).await,
+            _ => {}
+        }
+    }
     let needs_download = match &st {
         BinaryStatus::Missing | BinaryStatus::Broken | BinaryStatus::Expired => true,
         BinaryStatus::ExpiringSoon { .. } => true,
@@ -253,6 +323,27 @@ mod tests {
         assert!(parse_build_date("soloist").is_none());
         assert!(parse_build_date("soloist (abc) (x)").is_none());
         assert!(parse_build_date("soloist (2026131)").is_none());
+    }
+
+    #[tokio::test]
+    async fn sha256_file_is_deterministic_hex() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), b"soloist-test-bytes").unwrap();
+        let hash = sha256_file(tmp.path()).await.unwrap();
+        assert_eq!(hash.len(), 64);
+        assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        let again = sha256_file(tmp.path()).await.unwrap();
+        assert_eq!(hash, again);
+    }
+
+    #[tokio::test]
+    async fn sha256_file_detects_tampering() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(tmp.path(), b"original").unwrap();
+        let before = sha256_file(tmp.path()).await.unwrap();
+        std::fs::write(tmp.path(), b"tampered!").unwrap();
+        let after = sha256_file(tmp.path()).await.unwrap();
+        assert_ne!(before, after);
     }
 
     #[test]
