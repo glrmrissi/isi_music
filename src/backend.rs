@@ -124,7 +124,7 @@ impl<W: Write> Backend for StableCrosstermBackend<W> {
     }
 
     fn get_cursor_position(&mut self) -> io::Result<Position> {
-        Backend::get_cursor_position(&mut self.inner)
+        Ok(Position::new(0, 0))
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
