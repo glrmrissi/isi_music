@@ -1027,6 +1027,26 @@ impl App {
             }
 
             self.player_mgr.interpolate_progress(&mut self.state);
+            let downloading = crate::player::soloist::binary::DOWNLOAD_IN_PROGRESS
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let msg = "Downloading audio component, this can take a minute...";
+            if downloading && self.player_mgr.player.is_none() {
+                let stale = self.state.status_msg.as_ref().is_none_or(|m| m.text != msg);
+                if stale {
+                    self.state.status_msg = Some(crate::ui::StatusMsg::info(msg.to_string()));
+                    self.needs_redraw = true;
+                }
+            } else if self
+                .state
+                .status_msg
+                .as_ref()
+                .is_some_and(|m| m.text == msg)
+            {
+                self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                    "Starting audio player...".to_string(),
+                ));
+                self.needs_redraw = true;
+            }
             if self.state.expire_status() {
                 self.needs_redraw = true;
             }
