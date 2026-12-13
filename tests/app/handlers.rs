@@ -184,7 +184,7 @@ async fn settings_lyrics_display_toggle_persists() {
         panel.focused_section = crate::ui::options::SettingsSection::General;
         #[cfg(feature = "album-art")]
         {
-            panel.selected_item = 2;
+            panel.selected_item = 3;
         }
         #[cfg(not(feature = "album-art"))]
         {
@@ -232,7 +232,7 @@ async fn settings_mono_audio_toggle_persists_and_reaches_player() {
         panel.focused_section = crate::ui::options::SettingsSection::General;
         #[cfg(feature = "album-art")]
         {
-            panel.selected_item = 4;
+            panel.selected_item = 5;
         }
         #[cfg(not(feature = "album-art"))]
         {
@@ -403,6 +403,37 @@ async fn settings_equalizer_reset_row_arrows_are_noop() {
     assert!(app.state.status_msg.is_none());
 }
 
+#[cfg(feature = "album-art")]
+#[tokio::test]
+async fn settings_track_thumbnails_toggle_persists() {
+    let mut app = App::new_for_test().await;
+    app.state.show_track_thumbs = false;
+    {
+        let panel = app.settings_panel.as_mut().unwrap();
+        panel.visible = true;
+        panel.focused_section = crate::ui::options::SettingsSection::General;
+        panel.selected_item = 1;
+    }
+
+    app.handle_key(
+        crossterm::event::KeyCode::Enter,
+        crossterm::event::KeyModifiers::NONE,
+    )
+    .expect("handle_key");
+
+    assert!(app.state.show_track_thumbs);
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("Track thumbnails enabled")
+    );
+    assert_eq!(
+        app.settings_panel
+            .as_ref()
+            .and_then(|p| p.config.ui.track_thumbnails),
+        Some(true)
+    );
+}
+
 #[tokio::test]
 async fn settings_ascii_art_toggle_flips_state() {
     let mut app = App::new_for_test().await;
@@ -413,7 +444,7 @@ async fn settings_ascii_art_toggle_flips_state() {
         panel.focused_section = crate::ui::options::SettingsSection::General;
         #[cfg(feature = "album-art")]
         {
-            panel.selected_item = 7;
+            panel.selected_item = 8;
         }
         #[cfg(not(feature = "album-art"))]
         {
@@ -444,7 +475,7 @@ async fn settings_transparent_background_toggle_flips_ui_theme() {
         panel.focused_section = crate::ui::options::SettingsSection::General;
         #[cfg(feature = "album-art")]
         {
-            panel.selected_item = 8;
+            panel.selected_item = 9;
         }
         #[cfg(not(feature = "album-art"))]
         {
@@ -755,6 +786,7 @@ async fn dispatch_add_to_queue_appends_to_player_queue() {
         album: "Test Album".into(),
         duration_ms: 200_000,
         cover_path: None,
+        thumb_url: None,
         added_at: None,
     }];
     app.state.track_list.select(Some(0));
@@ -891,6 +923,7 @@ fn episode_track(id: &str, name: &str) -> TrackSummary {
         album: String::new(),
         duration_ms: 1_800_000,
         cover_path: None,
+        thumb_url: None,
         added_at: None,
     }
 }
@@ -1009,6 +1042,7 @@ async fn enter_on_episode_track_queues_all_tracks() {
             album: String::new(),
             duration_ms: 200_000,
             cover_path: None,
+            thumb_url: None,
             added_at: None,
         },
         episode_track("e1", "Episode 1"),
@@ -1549,4 +1583,146 @@ async fn volume_up_sets_osd() {
     let osd = app.state.osd.as_ref().expect("osd should be set");
     assert!(osd.text.starts_with("Volume"));
     assert!(!osd.is_expired());
+}
+
+// ---------------------------------------------------------------------------
+// Jump to artist/album menu
+// ---------------------------------------------------------------------------
+
+fn jump_track(uri: &str, name: &str) -> TrackSummary {
+    TrackSummary {
+        name: name.to_string(),
+        artist: "Artist".to_string(),
+        album: "Album".to_string(),
+        duration_ms: 1000,
+        uri: uri.to_string(),
+        cover_path: None,
+        thumb_url: None,
+        added_at: None,
+    }
+}
+
+#[tokio::test]
+async fn jump_menu_does_not_open_without_any_track() {
+    let mut app = App::new_for_test().await;
+    app.dispatch(Action::JumpToArtistAlbum);
+    assert!(app.state.jump_menu.is_none());
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("No track to jump from")
+    );
+}
+
+#[tokio::test]
+async fn jump_menu_falls_back_to_playing_track() {
+    let mut app = App::new_for_test().await;
+    app.current_track_uri = "spotify:track:playing1".to_string();
+    app.state.playback.title = "Playing Song".to_string();
+
+    app.dispatch(Action::JumpToArtistAlbum);
+    let menu = app.state.jump_menu.as_ref().expect("menu should open");
+    assert_eq!(menu.track_uri, "spotify:track:playing1");
+    assert_eq!(menu.track_name, "Playing Song");
+    assert!(!menu.album_selected);
+}
+
+#[tokio::test]
+async fn jump_menu_prefers_selected_track_over_playing() {
+    let mut app = App::new_for_test().await;
+    app.state.active_content = crate::ui::ActiveContent::Tracks;
+    app.state.tracks = vec![
+        jump_track("spotify:track:sel1", "Selected Song"),
+        jump_track("spotify:track:sel2", "Other Song"),
+    ];
+    app.state.track_list.select(Some(1));
+    app.current_track_uri = "spotify:track:playing1".to_string();
+    app.state.playback.title = "Playing Song".to_string();
+
+    app.dispatch(Action::JumpToArtistAlbum);
+    let menu = app.state.jump_menu.as_ref().expect("menu should open");
+    assert_eq!(menu.track_uri, "spotify:track:sel2");
+    assert_eq!(menu.track_name, "Other Song");
+}
+
+#[tokio::test]
+async fn jump_menu_rejects_local_files() {
+    let mut app = App::new_for_test().await;
+    app.state.active_content = crate::ui::ActiveContent::Tracks;
+    app.state.tracks = vec![jump_track("file:///music/x.mp3", "Local Song")];
+    app.state.track_list.select(Some(0));
+
+    app.dispatch(Action::JumpToArtistAlbum);
+    assert!(app.state.jump_menu.is_none());
+    assert_eq!(
+        app.state.status_msg.as_ref().map(|m| m.text.as_str()),
+        Some("Jump is only available for Spotify tracks")
+    );
+}
+
+#[tokio::test]
+async fn jump_menu_key_toggles_and_closes() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new_for_test().await;
+    app.current_track_uri = "spotify:track:playing1".to_string();
+    app.state.playback.title = "Playing Song".to_string();
+    app.dispatch(Action::JumpToArtistAlbum);
+    assert!(app.state.jump_menu.is_some());
+
+    app.handle_key(KeyCode::Char('j'), KeyModifiers::NONE)
+        .unwrap();
+    assert!(app.state.jump_menu.as_ref().unwrap().album_selected);
+
+    app.handle_key(KeyCode::Char('k'), KeyModifiers::NONE)
+        .unwrap();
+    assert!(!app.state.jump_menu.as_ref().unwrap().album_selected);
+
+    app.handle_key(KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert!(app.state.jump_menu.is_none());
+}
+
+#[tokio::test]
+async fn backspace_reopens_jump_menu_in_jump_result_context() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new_for_test().await;
+    app.current_track_uri = "spotify:track:playing1".to_string();
+    app.state.playback.title = "Playing Song".to_string();
+    app.dispatch(Action::JumpToArtistAlbum);
+    assert!(app.state.jump_menu.is_some());
+
+    // simulate what execute_jump + async chain leave behind
+    let menu = app.state.jump_menu.take().unwrap();
+    app.state.last_jump = Some(menu);
+    app.state.jump_result_context = Some("artist:abc".to_string());
+    app.state.active_playlist_uri = Some("artist:abc".to_string());
+
+    app.handle_key(KeyCode::Backspace, KeyModifiers::NONE)
+        .unwrap();
+    let menu = app.state.jump_menu.as_ref().expect("menu should reopen");
+    assert_eq!(menu.track_uri, "spotify:track:playing1");
+}
+
+#[tokio::test]
+async fn backspace_does_not_reopen_outside_jump_context() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new_for_test().await;
+    app.state.last_jump = Some(crate::ui::JumpMenu::new("spotify:track:x", "X"));
+    app.state.jump_result_context = Some("artist:abc".to_string());
+    app.state.active_playlist_uri = Some("artist:other".to_string());
+
+    app.handle_key(KeyCode::Backspace, KeyModifiers::NONE)
+        .unwrap();
+    assert!(app.state.jump_menu.is_none());
+}
+
+#[tokio::test]
+async fn backspace_without_last_jump_is_noop() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut app = App::new_for_test().await;
+    app.handle_key(KeyCode::Backspace, KeyModifiers::NONE)
+        .unwrap();
+    assert!(app.state.jump_menu.is_none());
 }

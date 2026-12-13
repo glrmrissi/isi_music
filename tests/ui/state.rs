@@ -300,6 +300,7 @@ fn make_track(name: &str, artist: &str, album: &str) -> crate::spotify::TrackSum
         duration_ms: 1000,
         uri: format!("spotify:track:{name}"),
         cover_path: None,
+        thumb_url: None,
         added_at: None,
     }
 }

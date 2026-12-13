@@ -43,6 +43,7 @@ pub(crate) fn playlist_item_to_track(item_wrapper: &serde_json::Value) -> Option
         duration_ms: track["duration_ms"].as_u64().unwrap_or(0),
         uri,
         cover_path: None,
+        thumb_url: crate::spotify::types::smallest_image_url(track),
         added_at: item_wrapper["added_at"].as_str().map(|s| s.to_string()),
     })
 }

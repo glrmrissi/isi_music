@@ -364,6 +364,7 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                         album: String::new(),
                         art_url: None,
                         cover_path: None,
+                        thumb_url: None,
                         duration_ms,
                         position_ms: progress_ms,
                         is_playing: player.is_playing(),

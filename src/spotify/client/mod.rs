@@ -244,7 +244,47 @@ impl SpotifyClient {
             duration_ms,
             uri,
             cover_path,
+            thumb_url: None,
             added_at: None,
+        })
+    }
+
+    pub async fn fetch_track_context(
+        &self,
+        track_id: &str,
+    ) -> Result<crate::spotify::types::TrackContext> {
+        if !self
+            .authenticated
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            anyhow::bail!("Not authenticated");
+        }
+        spotify_rate_limit().await;
+        let resp = self
+            .send_with_retry(
+                self.http
+                    .get(format!("https://api.spotify.com/v1/tracks/{track_id}")),
+            )
+            .await?;
+        if !resp.status().is_success() {
+            anyhow::bail!("Spotify track fetch failed: {}", resp.status());
+        }
+        let json: serde_json::Value = resp.json().await?;
+        let artist = json["artists"]
+            .as_array()
+            .and_then(|a| a.first())
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        let artist_id = artist["id"].as_str().unwrap_or_default().to_string();
+        let artist_name = artist["name"].as_str().unwrap_or("Unknown").to_string();
+        let album_id = json["album"]["id"].as_str().unwrap_or_default().to_string();
+        if artist_id.is_empty() || album_id.is_empty() {
+            anyhow::bail!("Track is missing artist or album metadata");
+        }
+        Ok(crate::spotify::types::TrackContext {
+            artist_id,
+            artist_name,
+            album_id,
         })
     }
 

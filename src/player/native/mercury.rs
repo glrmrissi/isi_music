@@ -123,6 +123,7 @@ pub async fn fetch_playlist_tracks_via_mercury(
                                         duration_ms: e.duration.max(0) as u64,
                                         uri: uri_str,
                                         cover_path: None,
+                                        thumb_url: None,
                                         added_at: None,
                                     },
                                 )),
@@ -139,6 +140,7 @@ pub async fn fetch_playlist_tracks_via_mercury(
                                             duration_ms: 0,
                                             uri: uri_str,
                                             cover_path: None,
+                                            thumb_url: None,
                                             added_at: None,
                                         },
                                     ))
@@ -183,6 +185,7 @@ pub async fn fetch_playlist_tracks_via_mercury(
                                         duration_ms: t.duration.max(0) as u64,
                                         uri: uri_str,
                                         cover_path: None,
+                                        thumb_url: None,
                                         added_at: None,
                                     },
                                 ))
@@ -200,6 +203,7 @@ pub async fn fetch_playlist_tracks_via_mercury(
                                         duration_ms: 0,
                                         uri: uri_str,
                                         cover_path: None,
+                                        thumb_url: None,
                                         added_at: None,
                                     },
                                 ))

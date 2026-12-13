@@ -197,6 +197,7 @@ impl App {
                     player.set_queue(uris, index);
                     self.player_mgr.playing_tracks = tracks.clone();
                     if let Some(track) = tracks.get(index) {
+                        let already_current = track.uri == self.current_track_uri;
                         self.state.playback.title = track.name.clone();
                         self.state.playback.artist = track.artist.clone();
                         self.state.playback.album = track.album.clone();
@@ -206,7 +207,9 @@ impl App {
                         self.state.playback.is_playing = true;
                         self.state.playback.is_local = false;
                         self.current_track_uri = track.uri.clone();
-                        self.on_track_started();
+                        if !already_current {
+                            self.on_track_started();
+                        }
                     }
                 }
             }

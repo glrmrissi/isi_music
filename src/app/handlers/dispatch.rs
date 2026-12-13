@@ -573,6 +573,9 @@ impl App {
             A::JumpToPlaying => {
                 self.jump_to_playing();
             }
+            A::JumpToArtistAlbum => {
+                self.open_jump_menu();
+            }
             A::Quit => {
                 self.should_quit = true;
             }

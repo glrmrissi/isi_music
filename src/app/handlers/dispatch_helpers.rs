@@ -49,6 +49,7 @@ impl App {
                 duration_ms: self.state.playback.duration_ms,
                 uri: uri.clone(),
                 cover_path: self.state.playback.cover_path.clone(),
+                thumb_url: None,
                 added_at: None,
             };
             let spotify = std::sync::Arc::clone(&self.spotify);

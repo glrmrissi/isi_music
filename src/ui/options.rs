@@ -640,6 +640,8 @@ impl SettingsPanel {
         let mut items = vec![
             #[cfg(feature = "album-art")]
             ("Cover Images", "", state.show_album_art),
+            #[cfg(feature = "album-art")]
+            ("Track Thumbnails", "", state.show_track_thumbs),
             ("Lyrics Fetching", "", self.config.enable_lyrics()),
             ("Lyrics Display", "", state.show_lyrics),
             ("Visualizer Display", "", state.show_visualizer),

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crossterm::event::{KeyCode, KeyModifiers};
 use tracing::warn;
 
 use crate::App;
@@ -32,6 +33,163 @@ async fn liked_jump_outcome(spotify: &Arc<SpotifyClient>) -> JumpOutcome {
 }
 
 impl App {
+    fn resolve_jump_target(&self) -> Option<(String, String)> {
+        if let Some(sr) = &self.state.search_results
+            && sr.panel == crate::ui::SearchPanel::Tracks
+            && let Some(track) = sr.track_list.selected().and_then(|idx| sr.tracks.get(idx))
+        {
+            return Some((track.uri.clone(), track.name.clone()));
+        }
+        if self.state.active_content == crate::ui::ActiveContent::Tracks
+            && let Some(track) = self.state.track_list.selected().and_then(|display_idx| {
+                if self.state.sorted_track_indices.is_empty() {
+                    return self.state.tracks.get(display_idx);
+                }
+                let actual_idx = self.state.sorted_track_indices.get(display_idx)?;
+                self.state.tracks.get(*actual_idx)
+            })
+        {
+            return Some((track.uri.clone(), track.name.clone()));
+        }
+        if !self.current_track_uri.is_empty() {
+            return Some((
+                self.current_track_uri.clone(),
+                self.state.playback.title.clone(),
+            ));
+        }
+        None
+    }
+
+    pub(super) fn try_reopen_jump_menu(&mut self) -> bool {
+        let matches_context = match (&self.state.last_jump, &self.state.jump_result_context) {
+            (Some(_), Some(ctx)) => self.state.active_playlist_uri.as_deref() == Some(ctx.as_str()),
+            _ => false,
+        };
+        if !matches_context {
+            return false;
+        }
+        self.state.jump_menu = self.state.last_jump.clone();
+        true
+    }
+
+    pub(super) fn open_jump_menu(&mut self) {
+        let Some((uri, name)) = self.resolve_jump_target() else {
+            self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                "No track to jump from".to_string(),
+            ));
+            return;
+        };
+        if !uri.starts_with("spotify:track:") {
+            self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                "Jump is only available for Spotify tracks".to_string(),
+            ));
+            return;
+        }
+        self.state.jump_menu = Some(crate::ui::JumpMenu::new(uri, name));
+    }
+
+    pub(super) fn handle_jump_menu_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        if modifiers.contains(KeyModifiers::CONTROL) && matches!(code, KeyCode::Char('c')) {
+            self.should_quit = true;
+            return;
+        }
+        match code {
+            KeyCode::Up
+            | KeyCode::Char('k')
+            | KeyCode::Down
+            | KeyCode::Char('j')
+            | KeyCode::Left
+            | KeyCode::Char('h')
+            | KeyCode::Right
+            | KeyCode::Char('l') => {
+                if let Some(menu) = &mut self.state.jump_menu {
+                    menu.album_selected = !menu.album_selected;
+                }
+            }
+            KeyCode::Enter => {
+                let to_album = self
+                    .state
+                    .jump_menu
+                    .as_ref()
+                    .is_some_and(|m| m.album_selected);
+                self.execute_jump(to_album);
+            }
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.state.jump_menu = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn execute_jump(&mut self, to_album: bool) {
+        use crate::app::fetcher::FetchResult;
+        let Some(menu) = self.state.jump_menu.take() else {
+            return;
+        };
+        self.state.last_jump = Some(menu.clone());
+        self.state.jump_result_context = None;
+        let track_id = menu
+            .track_uri
+            .trim_start_matches("spotify:track:")
+            .to_string();
+        self.fetcher.cancel_all_pending(&mut self.state);
+        self.state.loading = true;
+        let destination = if to_album { "album" } else { "artist" };
+        self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
+            "Loading {destination} for {}…",
+            menu.track_name
+        )));
+        let spotify = Arc::clone(&self.spotify);
+        let events = self.app_event_tx.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.fetcher.pending_fetch = Some(rx);
+        tokio::spawn(async move {
+            let ctx = match spotify.fetch_track_context(&track_id).await {
+                Ok(ctx) => ctx,
+                Err(e) => {
+                    let msg = e.to_string();
+                    if to_album {
+                        let _ = tx.send(FetchResult::AlbumTracks(
+                            Err(msg),
+                            String::new(),
+                            String::new(),
+                        ));
+                    } else {
+                        let _ = tx.send(FetchResult::ArtistTracks(Err(msg)));
+                    }
+                    return;
+                }
+            };
+            if to_album {
+                let album_uri = format!("spotify:album:{}", ctx.album_id);
+                let album_ctx = format!("album:{album_uri}");
+                let _ = events.send(AppEvent::apply(move |app| {
+                    app.state.jump_result_context = Some(album_ctx);
+                }));
+                let result = spotify
+                    .fetch_album_tracks(&ctx.album_id, 0)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(FetchResult::AlbumTracks(result, ctx.album_id, album_uri));
+            } else {
+                let artist_id = ctx.artist_id.clone();
+                let artist_name = ctx.artist_name.clone();
+                let _ = events.send(AppEvent::apply(move |app| {
+                    app.state.push_nav();
+                    app.state.jump_result_context = Some(format!("artist:{artist_id}"));
+                    app.state.active_artist_name = Some(artist_name.clone());
+                    app.state.active_playlist_uri = Some(format!("artist:{artist_id}"));
+                    app.state.active_playlist_id = Some(format!("artist:{artist_id}"));
+                }));
+                let result = spotify
+                    .fetch_artist_tracks(&ctx.artist_name, 0)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(FetchResult::ArtistTracks(result));
+            }
+        });
+    }
+
     pub(super) fn jump_to_playing(&mut self) {
         let playing_title = self.state.playback.title.clone();
         let playing_artist = self.state.playback.artist.clone();
