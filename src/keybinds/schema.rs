@@ -75,6 +75,7 @@ impl KeybindsTomlOutput {
                 | Action::FocusTracks
                 | Action::FocusQueue
                 | Action::JumpToPlaying
+                | Action::JumpToArtistAlbum
                 | Action::SearchNextMatch
                 | Action::SearchPrevMatch => navigation.push(entry),
                 Action::Search

@@ -97,6 +97,112 @@ pub(crate) async fn run_lastfm_setup(cfg: &mut crate::config::AppConfig) -> Resu
     Ok(())
 }
 
+pub(crate) async fn run_soloist_setup(cfg: &mut crate::config::AppConfig) -> Result<()> {
+    println!("\n{RED}┌───────────────────────────────────────────────────────────────┐{RESET}");
+    println!(
+        "{}",
+        bl!(format!("  {BOLD}Spotify Soloist Backend Setup{RESET}"))
+    );
+    println!("{RED}├───────────────────────────────────────────────────────────────┤{RESET}");
+    println!(
+        "{}",
+        bl!("  Soloist is the official headless Spotify client.")
+    );
+    println!(
+        "{}",
+        bl!("  It keeps streaming working on accounts where librespot")
+    );
+    println!("{}", bl!("  is blocked by Spotify's audio key phase-out."));
+    println!("{}", bl!(""));
+    println!(
+        "{}",
+        bl!("  You need a Spotify Soloist API key (requires Premium):")
+    );
+    println!(
+        "{}",
+        bl!("  1. Log in at developer.spotify.com/dashboard/soloist")
+    );
+    println!("{}", bl!("  2. Generate your personal key there"));
+    println!("{RED}└───────────────────────────────────────────────────────────────┘{RESET}\n");
+
+    if crate::player::soloist::process::soloist_process_running() {
+        println!("{YELLOW}{BOLD}Warning: isi-music is currently running.{RESET}");
+        println!("{YELLOW}The API key cannot be stored while the soloist daemon is alive.{RESET}");
+        println!("{YELLOW}Close isi-music first, then run this setup again.{RESET}\n");
+    }
+
+    let http = reqwest::Client::new();
+    println!("Checking soloist binary...");
+    match crate::player::soloist::binary::ensure_binary(&http).await {
+        Ok(outcome) => {
+            use crate::player::soloist::binary::EnsureOutcome;
+            match outcome {
+                EnsureOutcome::Ready(_) => println!("soloist binary is up to date."),
+                EnsureOutcome::Refreshed(_) => println!("Downloaded the latest soloist build."),
+                EnsureOutcome::ReadyOffline(_) => {
+                    println!("Could not refresh the binary (offline?), keeping current build.")
+                }
+            }
+        }
+        Err(e) => {
+            println!(" FAILED");
+            println!("Error: {e:#}");
+            println!("soloist is required for this backend; aborting setup.");
+            return Ok(());
+        }
+    }
+
+    let theme = dialoguer::theme::ColorfulTheme::default();
+    let key: String = dialoguer::Password::with_theme(&theme)
+        .with_prompt("Paste your Soloist API key (empty to keep current)")
+        .allow_empty_password(true)
+        .interact()?;
+
+    if !key.trim().is_empty() {
+        match crate::player::soloist::process::store_api_key(key.trim()).await {
+            Ok(()) => println!("API key stored in the soloist data directory."),
+            Err(e) => {
+                println!(" FAILED");
+                println!("Error storing key: {e:#}");
+                return Ok(());
+            }
+        }
+    } else {
+        println!("No key entered; keeping any previously stored key.");
+    }
+
+    cfg.spotify.backend = Some("soloist".to_string());
+    cfg.save()?;
+    println!("Streaming backend set to 'soloist' in config.toml.");
+    println!();
+    if crate::player::soloist::process::soloist_process_running() {
+        println!(
+            "{YELLOW}Pairing: close isi-music and re-run 'isi-music setup-soloist' to pair.{RESET}"
+        );
+    } else {
+        let pair_now = dialoguer::Confirm::with_theme(&theme)
+            .with_prompt("Pair the device now? (select 'isi-music' in the Spotify app)")
+            .default(true)
+            .interact()?;
+        if pair_now {
+            if let Err(e) = crate::player::soloist::process::run_pair_mode().await {
+                println!("{YELLOW}Pairing not completed: {e:#}{RESET}");
+                println!("You can pair later: start isi-music, then select the 'isi-music'");
+                println!("device in the Spotify app on the same network (one-time only).");
+            }
+        } else {
+            println!("{YELLOW}{BOLD}One-time pairing step:{RESET} start isi-music, then open the");
+            println!(
+                "{YELLOW}Spotify app on the same network and select the 'isi-music' device.{RESET}"
+            );
+            println!("Credentials persist; you only do this once.");
+        }
+    }
+    println!();
+
+    Ok(())
+}
+
 pub(crate) async fn run_spotify_setup(cfg: &mut crate::config::AppConfig) -> Result<()> {
     use crate::config;
 
@@ -287,6 +393,7 @@ SETUP
   isi-music setup                    First config (wizard)
   isi-music setup-spotify            Configure Spotify streaming
   isi-music setup-lastfm             Configure Last.fm scrobbling
+  isi-music setup-soloist            Configure the Soloist streaming backend
   isi-music local-only               Disable Spotify, use local files only
   isi-music doctor                   Diagnose common issues
   isi-music update                   Update to the latest release
@@ -299,6 +406,8 @@ SPOTIFY STREAMING
   Custom apps use: http://127.0.0.1:8888/callback
   Streaming uses: http://127.0.0.1:8898/login
   Both OAuth flows run during setup/startup.
+  Streaming backend: set [spotify] backend = 'soloist' or 'librespot'
+  in config.toml (default: librespot; soloist recommended for new accounts).
   Local-only mode: set [spotify] enabled = false in config.toml
   (no auth prompt, no Spotify sections, no streaming).
 

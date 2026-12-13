@@ -85,6 +85,7 @@ impl SpotifyClient {
                         duration_ms,
                         uri,
                         cover_path,
+                        thumb_url: crate::spotify::types::smallest_image_url(track),
                         added_at,
                     });
                 }
@@ -208,6 +209,7 @@ impl SpotifyClient {
                         duration_ms,
                         uri,
                         cover_path: None,
+                        thumb_url: crate::spotify::types::smallest_image_url(track),
                         added_at: Some(added_at),
                     });
                 }
@@ -267,6 +269,7 @@ impl SpotifyClient {
                                 duration_ms,
                                 uri,
                                 cover_path: None,
+                                thumb_url: crate::spotify::types::smallest_image_url(track),
                                 added_at: Some(added_at),
                             });
                         }
@@ -368,6 +371,7 @@ impl SpotifyClient {
                         duration_ms,
                         uri,
                         cover_path: None,
+                        thumb_url: crate::spotify::types::smallest_image_url(track),
                         added_at: Some(added_at),
                     });
                 }
@@ -441,6 +445,7 @@ impl SpotifyClient {
                             duration_ms,
                             uri,
                             cover_path: None,
+                            thumb_url: crate::spotify::types::smallest_image_url(track),
                             added_at: Some(added_at),
                         });
                     }

@@ -328,6 +328,7 @@ async fn sync_track_selection_matches_current_track_by_uri() {
             duration_ms: 60_000,
             uri: "file://b.mp3".into(),
             cover_path: None,
+            thumb_url: None,
             added_at: None,
         },
         crate::spotify::TrackSummary {
@@ -337,6 +338,7 @@ async fn sync_track_selection_matches_current_track_by_uri() {
             duration_ms: 60_000,
             uri: "file://a.mp3".into(),
             cover_path: None,
+            thumb_url: None,
             added_at: None,
         },
     ];

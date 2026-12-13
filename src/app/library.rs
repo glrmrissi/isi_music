@@ -658,6 +658,7 @@ fn build_track_from_path(
                         duration_ms: row.get::<_, i64>(3)? as u64,
                         uri: uri.to_string(),
                         cover_path: row.get(4).ok(),
+                        thumb_url: None,
                         added_at: None,
                     })
                 },
@@ -708,6 +709,7 @@ fn build_track_from_path(
         duration_ms,
         uri: uri.to_string(),
         cover_path,
+        thumb_url: None,
         added_at: None,
     }
 }
@@ -778,6 +780,7 @@ mod tests {
             duration_ms: 0,
             uri: "file://track.mp3".to_string(),
             cover_path: Some(cover_path.to_string_lossy().into_owned()),
+            thumb_url: None,
             added_at: None,
         };
 

@@ -55,10 +55,10 @@ echo ""
 DISTRO=$(detect_distro)
 case "$DISTRO" in
     debian)
-        info "Detected Debian/Ubuntu: installing libasound2, libpulse0…"
+        info "Detected Debian/Ubuntu: installing libasound2, libpulse0, pulseaudio-utils…"
         sudo apt-get update -qq
-        sudo apt-get install -y -qq libasound2t64 libpulse0 2>/dev/null || \
-        sudo apt-get install -y -qq libasound2 libpulse0
+        sudo apt-get install -y -qq libasound2t64 libpulse0 pulseaudio-utils 2>/dev/null || \
+        sudo apt-get install -y -qq libasound2 libpulse0 pulseaudio-utils
         ok "Audio dependencies installed"
         ;;
     arch)
@@ -67,15 +67,15 @@ case "$DISTRO" in
         ok "Audio dependencies installed"
         ;;
     fedora)
-        info "Detected Fedora: installing alsa-lib, pulseaudio-libs…"
-        sudo dnf install -y alsa-lib pulseaudio-libs
+        info "Detected Fedora: installing alsa-lib, pulseaudio-libs, pulseaudio-utils…"
+        sudo dnf install -y alsa-lib pulseaudio-libs pulseaudio-utils
         ok "Audio dependencies installed"
         ;;
     *)
         warn "Could not detect distribution. Please install ALSA + PulseAudio manually:"
-        warn "  Debian/Ubuntu: sudo apt install libasound2 libpulse0"
+        warn "  Debian/Ubuntu: sudo apt install libasound2 libpulse0 pulseaudio-utils"
         warn "  Arch:          sudo pacman -S alsa-lib libpulse"
-        warn "  Fedora:        sudo dnf install alsa-lib pulseaudio-libs"
+        warn "  Fedora:        sudo dnf install alsa-lib pulseaudio-libs pulseaudio-utils"
         ;;
 esac
 echo ""

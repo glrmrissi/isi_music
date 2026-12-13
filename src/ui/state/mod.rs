@@ -144,6 +144,23 @@ pub enum ConfirmAction {
 }
 
 #[derive(Debug, Clone)]
+pub struct JumpMenu {
+    pub track_uri: String,
+    pub track_name: String,
+    pub album_selected: bool,
+}
+
+impl JumpMenu {
+    pub fn new(track_uri: impl Into<String>, track_name: impl Into<String>) -> Self {
+        Self {
+            track_uri: track_uri.into(),
+            track_name: track_name.into(),
+            album_selected: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct ConfirmDialog {
     pub title: String,
     pub action: ConfirmAction,
@@ -285,6 +302,10 @@ pub struct UiState {
     pub marquee_offset: usize,
     pub show_breadcrumb: bool,
     pub show_ascii_art: bool,
+    pub show_track_thumbs: bool,
+    #[cfg(feature = "album-art")]
+    pub thumb_protocols:
+        std::collections::HashMap<String, ratatui_image::protocol::StatefulProtocol>,
     pub marquee_ms: u64,
     pub viz_bands: Vec<f32>,
     pub art_url: Option<String>,
@@ -311,6 +332,9 @@ pub struct UiState {
     pub osd: Option<Osd>,
     pub loading: bool,
     pub confirm: Option<ConfirmDialog>,
+    pub jump_menu: Option<JumpMenu>,
+    pub last_jump: Option<JumpMenu>,
+    pub jump_result_context: Option<String>,
     pub lastfm_connected: bool,
     pub lastfm_pending: bool,
     pub spotify_pending: bool,
@@ -377,6 +401,9 @@ impl UiState {
             marquee_offset: 0,
             show_breadcrumb: false,
             show_ascii_art: false,
+            show_track_thumbs: false,
+            #[cfg(feature = "album-art")]
+            thumb_protocols: std::collections::HashMap::new(),
             marquee_ms: 0,
             viz_bands: Vec::new(),
             art_url: None,
@@ -403,6 +430,9 @@ impl UiState {
             osd: None,
             loading: false,
             confirm: None,
+            jump_menu: None,
+            last_jump: None,
+            jump_result_context: None,
             lastfm_connected: false,
             lastfm_pending: false,
             spotify_pending: false,

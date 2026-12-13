@@ -20,6 +20,7 @@ pub(crate) fn remember_play_history(history: &mut VecDeque<usize>, index: usize)
 
 pub enum PlayerNotification {
     TrackEnded,
+    TrackChanged,
     TrackUnavailable,
     Playing,
     Paused,
@@ -28,6 +29,7 @@ pub enum PlayerNotification {
     AudioOutputRestored,
     FreeAccountDetected,
     PreloadNextTrack,
+    PairingRequired,
 }
 
 #[derive(Clone)]

@@ -179,6 +179,7 @@ impl AudioPlayer for MockPlayer {
                 duration_ms: 0,
                 uri: uri.clone(),
                 cover_path: None,
+                thumb_url: None,
                 added_at: None,
             })
     }

@@ -91,6 +91,7 @@ impl LibraryCache {
                 duration_ms: t.duration_ms,
                 uri: t.uri,
                 cover_path: t.cover_path,
+                thumb_url: t.thumb_url,
                 added_at: None,
             })
             .collect();
@@ -110,6 +111,7 @@ impl LibraryCache {
                 duration_ms: t.duration_ms,
                 uri: t.uri.clone(),
                 cover_path: t.cover_path.clone(),
+                thumb_url: t.thumb_url.clone(),
             })
             .collect();
         let Ok(data) = serde_json::to_string(&rows) else {
@@ -270,6 +272,7 @@ impl LibraryCache {
                             duration_ms: r.get::<_, i64>(5)? as u64,
                             uri: r.get(1)?,
                             cover_path: r.get(6)?,
+                            thumb_url: None,
                             added_at: r.get(0)?,
                         },
                     ))
@@ -306,6 +309,7 @@ impl LibraryCache {
                             duration_ms: r.get::<_, i64>(5)? as u64,
                             uri: r.get(1)?,
                             cover_path: r.get(6)?,
+                            thumb_url: None,
                             added_at: r.get(0)?,
                         },
                     ))

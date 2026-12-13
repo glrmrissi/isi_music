@@ -1,5 +1,6 @@
 pub mod local;
 mod native;
+pub mod soloist;
 mod token;
 mod types;
 
@@ -18,6 +19,22 @@ use crate::spotify::TrackSummary;
 use crate::ui::PlaybackState;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+
+pub(crate) async fn build_streaming_player(
+    spotify: std::sync::Arc<crate::spotify::SpotifyClient>,
+    bitrate: librespot_playback::config::Bitrate,
+    gapless: bool,
+) -> anyhow::Result<Box<dyn AudioPlayer>> {
+    let cfg = crate::config::AppConfig::load().unwrap_or_default();
+    if cfg.soloist_backend() {
+        let device = cfg.soloist_device_name();
+        let p = soloist::SoloistPlayer::new(spotify, &device).await?;
+        return Ok(Box::new(p) as Box<dyn AudioPlayer>);
+    }
+    let token = spotify.get_access_token().await?;
+    let p = NativePlayer::new(token, false, bitrate, gapless).await?;
+    Ok(Box::new(p) as Box<dyn AudioPlayer>)
+}
 
 pub trait AudioPlayer: Send {
     fn set_queue(&mut self, uris: Vec<String>, start_index: usize);
@@ -57,6 +74,19 @@ pub trait AudioPlayer: Send {
     fn repeat(&self) -> RepeatMode;
     fn current_index(&self) -> Option<usize>;
     fn current_track_summary(&self) -> Option<TrackSummary>;
+
+    /// Whether this backend restores lazily: queue metadata is loaded but
+    /// playback is never auto-started on restore (the server keeps its own
+    /// persisted state, so resume is one explicit play away).
+    fn lazy_restore(&self) -> bool {
+        false
+    }
+
+    /// Load queue metadata without starting playback. Only meaningful for
+    /// backends with lazy_restore(); the default just plays like set_queue.
+    fn restore_queue_state(&mut self, uris: Vec<String>, start_index: usize) {
+        self.set_queue(uris, start_index);
+    }
 
     /// Remove already-played tracks from the front of the queue.
     /// Returns true if the queue was actually trimmed.

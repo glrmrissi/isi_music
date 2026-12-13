@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::player::{AudioPlayer, LocalPlayer, NativePlayer, PlayerNotification, QueuedTrack};
+use crate::player::{AudioPlayer, LocalPlayer, PlayerNotification, QueuedTrack};
 use crate::spotify::SpotifyClient;
 use crate::ui::UiState;
 use crate::utils::debug_overlay::{DebugOverlay, LogLevel};
@@ -20,8 +20,13 @@ pub struct PlayerRestore {
 impl PlayerRestore {
     pub fn apply(&self, p: &mut dyn AudioPlayer) {
         p.set_volume(self.volume);
+        let lazy = p.lazy_restore();
         if !self.queue.is_empty() {
-            p.set_queue(self.queue.clone(), self.index.unwrap_or(0));
+            if lazy {
+                p.restore_queue_state(self.queue.clone(), self.index.unwrap_or(0));
+            } else {
+                p.set_queue(self.queue.clone(), self.index.unwrap_or(0));
+            }
         }
         for qt in &self.user_queue {
             p.add_to_queue(
@@ -43,6 +48,9 @@ impl PlayerRestore {
                 p.cycle_repeat();
             }
             crate::player::RepeatMode::Off => {}
+        }
+        if lazy {
+            return;
         }
         if self.progress_ms > 1000 {
             p.seek_mut(self.progress_ms as u32);
@@ -186,23 +194,13 @@ impl PlayerManager {
         let tx = event_tx.clone();
         tokio::spawn(async move {
             use crate::app::deferred::PlayerBuildError;
-            let result = match spotify.get_access_token().await {
-                Ok(token) => tokio::time::timeout(
-                    std::time::Duration::from_secs(15),
-                    NativePlayer::new(token, false, bitrate, gapless),
-                )
-                .await
-                .map_err(|_| {
-                    PlayerBuildError::Timeout("Spotify player build timed out".to_string())
-                })
-                .and_then(|r| {
-                    r.map(|p| Box::new(p) as Box<dyn AudioPlayer>)
-                        .map_err(PlayerBuildError::from_anyhow)
-                }),
-                Err(e) => Err(PlayerBuildError::from_anyhow(
-                    e.context("Spotify token refresh failed"),
-                )),
-            };
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                crate::player::build_streaming_player(spotify, bitrate, gapless),
+            )
+            .await
+            .map_err(|_| PlayerBuildError::Timeout("Spotify player build timed out".to_string()))
+            .and_then(|r| r.map_err(PlayerBuildError::from_anyhow));
             let _ = tx.send(crate::app::deferred::AppEvent::PlayerBuilt {
                 kind: crate::app::deferred::PlayerBuildKind::Spotify,
                 result,
@@ -352,6 +350,10 @@ impl PlayerManager {
                             self.progress_at_play_start = state.playback.progress_ms;
                         }
                     }
+                    PlayerNotification::TrackChanged => {
+                        state.playback.is_playing = true;
+                        result.needs_sync = true;
+                    }
                     PlayerNotification::Paused => state.playback.is_playing = false,
                     PlayerNotification::AudioOutputLost => {
                         state.playback.is_playing = false;
@@ -387,6 +389,12 @@ impl PlayerManager {
                             result.needs_crossover = true;
                             state.playback.is_playing = false;
                         }
+                    }
+                    PlayerNotification::PairingRequired => {
+                        state.status_msg = Some(crate::ui::StatusMsg::info(
+                            "Spotify pairing needed: open the Spotify app and select the 'isi-music' device"
+                                .to_string(),
+                        ));
                     }
                     PlayerNotification::SessionLost => {
                         if !self.spotify_streaming_disabled {

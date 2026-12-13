@@ -174,6 +174,7 @@ fn sanitize_track_strips_name_artist_album() {
         duration_ms: 1000,
         uri: "u".to_string(),
         cover_path: None,
+        thumb_url: None,
         added_at: None,
     };
     sanitize_track(&mut t);
@@ -194,6 +195,7 @@ fn sanitize_search_results_cleans_all_lists() {
         duration_ms: 0,
         uri: "u".into(),
         cover_path: None,
+        thumb_url: None,
         added_at: None,
     });
     r.playlists.push(PlaylistSummary {

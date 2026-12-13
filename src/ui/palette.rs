@@ -115,6 +115,13 @@ pub fn entries() -> &'static [PaletteEntry] {
             prefix: None,
         },
         PaletteEntry {
+            title: "Jump to artist / album",
+            category: NAV,
+            detail: "Open menu for selected or playing track",
+            action: Some(JumpToArtistAlbum),
+            prefix: None,
+        },
+        PaletteEntry {
             title: "Jump to playing",
             category: NAV,
             detail: "Reveal the playing track",

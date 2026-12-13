@@ -200,6 +200,7 @@ impl AudioPlayer for LocalPlayer {
                 .cover_path
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
+            thumb_url: None,
             added_at: None,
         })
     }

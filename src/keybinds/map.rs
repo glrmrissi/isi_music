@@ -243,6 +243,7 @@ impl Keybinds {
                     Action::FocusTracks,
                     Action::FocusQueue,
                     Action::JumpToPlaying,
+                    Action::JumpToArtistAlbum,
                 ],
             ),
             (

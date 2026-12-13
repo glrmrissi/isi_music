@@ -23,7 +23,15 @@ pub struct TrackSummary {
     pub duration_ms: u64,
     pub uri: String,
     pub cover_path: Option<String>,
+    pub thumb_url: Option<String>,
     pub added_at: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TrackContext {
+    pub artist_id: String,
+    pub artist_name: String,
+    pub album_id: String,
 }
 
 #[derive(Clone, Debug)]
@@ -84,4 +92,13 @@ impl FullSearchResults {
             episodes_total: 0,
         }
     }
+}
+
+pub(crate) fn smallest_image_url(value: &serde_json::Value) -> Option<String> {
+    value["album"]["images"]
+        .as_array()
+        .or_else(|| value["images"].as_array())
+        .and_then(|a| a.last())
+        .and_then(|i| i["url"].as_str())
+        .map(|s| s.to_string())
 }

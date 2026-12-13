@@ -8,11 +8,11 @@ fn smtc_toggle_index() -> usize {
     {
         #[cfg(all(feature = "album-art", feature = "palette"))]
         {
-            11
+            12
         }
         #[cfg(all(feature = "album-art", not(feature = "palette")))]
         {
-            10
+            11
         }
         #[cfg(not(feature = "album-art"))]
         {
@@ -53,6 +53,18 @@ impl App {
 
         if self.state.confirm.is_some() {
             self.handle_confirm_key(code, modifiers);
+            return Ok(());
+        }
+
+        if self.state.jump_menu.is_some() {
+            self.handle_jump_menu_key(code, modifiers);
+            return Ok(());
+        }
+
+        if code == KeyCode::Backspace
+            && !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && self.try_reopen_jump_menu()
+        {
             return Ok(());
         }
 
@@ -178,7 +190,22 @@ impl App {
                                 return Ok(());
                             }
                             #[cfg(feature = "album-art")]
-                            let idx = idx - 1;
+                            if idx == 1 {
+                                self.state.show_track_thumbs = !self.state.show_track_thumbs;
+                                panel.config.ui.track_thumbnails =
+                                    Some(self.state.show_track_thumbs);
+                                panel.save_config();
+                                self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                                    if self.state.show_track_thumbs {
+                                        "Track thumbnails enabled".to_string()
+                                    } else {
+                                        "Track thumbnails disabled".to_string()
+                                    },
+                                ));
+                                return Ok(());
+                            }
+                            #[cfg(feature = "album-art")]
+                            let idx = idx - 2;
                             match idx {
                                 0 => {
                                     let v = !panel.config.enable_lyrics();

@@ -1,5 +1,5 @@
 use console::style;
-use dialoguer::{Confirm, Input};
+use dialoguer::{Confirm, Input, Password, Select};
 
 use crate::config::AppConfig;
 
@@ -28,6 +28,88 @@ pub(super) async fn configure_spotify(cfg: &mut AppConfig) -> anyhow::Result<()>
         style("your own Spotify Developer app Client ID instead.").dim()
     );
     println!();
+
+    println!(
+        "  {}",
+        style("Streaming backend: Spotify is phasing out the key exchange").dim()
+    );
+    println!(
+        "  {}",
+        style("used by open-source engines. Soloist is the official headless").dim()
+    );
+    println!(
+        "  {}",
+        style("client and works on every account; librespot only still works").dim()
+    );
+    println!(
+        "  {}",
+        style("on accounts already using it in the last 12 months.").dim()
+    );
+    println!();
+
+    let backends = [
+        "Soloist (recommended) - official headless client, works on all accounts",
+        "librespot (legacy) - open source engine, only for grandfathered accounts",
+    ];
+    let backend_idx = Select::with_theme(&dialog_theme())
+        .with_prompt("Streaming backend")
+        .items(&backends)
+        .default(0)
+        .interact()?;
+
+    if backend_idx == 0 {
+        cfg.spotify.backend = Some("soloist".to_string());
+        let http = reqwest::Client::new();
+        print!("  Downloading/verifying soloist binary... ");
+        match crate::player::soloist::binary::ensure_binary(&http).await {
+            Ok(_) => println!("{}", style("ok").green()),
+            Err(e) => {
+                println!("{}", style("failed").red());
+                println!(
+                    "  {}  {}",
+                    style("!").yellow(),
+                    style(format!("{e:#}")).dim()
+                );
+            }
+        }
+        println!();
+        println!(
+            "  {}",
+            style("Generate your personal key at developer.spotify.com/dashboard/soloist").dim()
+        );
+        println!(
+            "  {}",
+            style("(requires Spotify Premium; each user generates their own key)").dim()
+        );
+        let key: String = Password::with_theme(&dialog_theme())
+            .with_prompt("Soloist API key (empty to configure later)")
+            .allow_empty_password(true)
+            .interact()?;
+        if !key.trim().is_empty() {
+            match crate::player::soloist::process::store_api_key(key.trim()).await {
+                Ok(()) => println!("  {}  API key stored.", style("[OK]").green()),
+                Err(e) => {
+                    println!("  {}  key NOT stored: {e:#}", style("[!!]").red());
+                    println!(
+                        "  {}",
+                        style("Run 'isi-music setup-soloist' later to store it.").dim()
+                    );
+                }
+            }
+        }
+        println!();
+        println!(
+            "  {}",
+            style("One-time pairing: on first run, select the 'isi-music' device").dim()
+        );
+        println!(
+            "  {}",
+            style("in the Spotify app on the same network.").dim()
+        );
+        println!();
+    } else {
+        cfg.spotify.backend = Some("librespot".to_string());
+    }
 
     let use_custom = Confirm::with_theme(&dialog_theme())
         .with_prompt("Configure a Spotify Web API Client ID?")

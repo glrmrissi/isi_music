@@ -48,6 +48,7 @@ pub enum Action {
     FocusTracks,
     FocusQueue,
     JumpToPlaying,
+    JumpToArtistAlbum,
     SearchNextMatch,
     SearchPrevMatch,
 }
@@ -104,6 +105,7 @@ impl Action {
             ("focus_tracks", &["3"], FocusTracks),
             ("focus_queue", &["4"], FocusQueue),
             ("jump_to_playing", &["c"], JumpToPlaying),
+            ("jump_to_artist_album", &["g"], JumpToArtistAlbum),
             ("search_next_match", &[";"], SearchNextMatch),
             ("search_prev_match", &[","], SearchPrevMatch),
         ]

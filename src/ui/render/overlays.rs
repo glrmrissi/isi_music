@@ -206,6 +206,70 @@ impl Ui {
         frame.render_stateful_widget(list, area, &mut list_state);
     }
 
+    pub fn render_jump_menu(&self, frame: &mut Frame, state: &mut UiState, area: Rect) {
+        let Some(menu) = state.jump_menu.as_ref() else {
+            return;
+        };
+
+        const MAX_TRACK: usize = 42;
+        let track_w = menu.track_name.chars().count().min(MAX_TRACK);
+        let options_w = " Artist ".len() + 4 + " Album ".len() + 2;
+        let width = ((track_w + 4).max(options_w + 2) as u16)
+            .clamp(24, 48)
+            .min(area.width);
+        let height = 4;
+        if area.width < width + 2 || area.height < height + 2 {
+            return;
+        }
+        let rect = Rect {
+            x: area.x + area.width - width - 2,
+            y: area.y + 1,
+            width,
+            height,
+        };
+
+        frame.render_widget(ratatui::widgets::Clear, rect);
+        let block = ratatui::widgets::Block::default()
+            .borders(ratatui::widgets::Borders::ALL)
+            .border_style(Style::default().fg(self.theme.accent_color))
+            .title(" Jump to ")
+            .title_style(
+                Style::default()
+                    .fg(self.theme.accent_color)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .style(Style::default().bg(self.theme.background));
+
+        let inner = width.saturating_sub(4) as usize;
+        let truncated: String = menu.track_name.chars().take(inner.max(1)).collect();
+        let track_line = Line::from(Span::styled(
+            format!(" {truncated}"),
+            Style::default().fg(self.theme.text_secondary),
+        ));
+
+        let pill_selected = Style::default()
+            .fg(self.theme.primary)
+            .bg(self.theme.accent_color)
+            .add_modifier(Modifier::BOLD);
+        let pill_normal = Style::default().fg(self.theme.text_secondary);
+        let (artist_style, album_style) = if menu.album_selected {
+            (pill_normal, pill_selected)
+        } else {
+            (pill_selected, pill_normal)
+        };
+
+        let options_line = Line::from(vec![
+            Span::raw(" "),
+            Span::styled(" Artist ", artist_style),
+            Span::raw("    "),
+            Span::styled(" Album ", album_style),
+        ]);
+
+        let paragraph =
+            ratatui::widgets::Paragraph::new(vec![track_line, options_line]).block(block);
+        frame.render_widget(paragraph, rect);
+    }
+
     pub fn render_command_palette(&self, frame: &mut Frame, state: &mut UiState, area: Rect) {
         let block = self.build_panel_block(UiWidget::MainContent, true, "Commands");
         let filtered = crate::ui::palette::filter_entries(&state.command_buffer);

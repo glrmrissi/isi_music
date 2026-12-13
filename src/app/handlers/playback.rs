@@ -95,6 +95,7 @@ impl App {
                     duration_ms: 0,
                     uri: track_uri,
                     cover_path: None,
+                    thumb_url: None,
                     added_at: None,
                 });
                 app.activate_spotify_player();

@@ -29,7 +29,79 @@ mod utils;
 use app::App;
 use cli::{GREEN, RESET, YELLOW};
 
+#[cfg(unix)]
+fn redirect_stderr_to_cache() {
+    let Some(cache) = dirs::cache_dir() else {
+        return;
+    };
+    let dir = cache.join("isi-music");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("stderr.log"))
+    else {
+        return;
+    };
+    use std::os::unix::io::AsRawFd;
+    unsafe {
+        libc::dup2(file.as_raw_fd(), 2);
+    }
+}
+
+#[cfg(not(unix))]
+fn redirect_stderr_to_cache() {}
+
+fn install_panic_hook() {
+    use crossterm::cursor;
+    use crossterm::event::DisableMouseCapture;
+    use crossterm::execute;
+    use crossterm::terminal::{LeaveAlternateScreen, disable_raw_mode};
+    use std::io;
+
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
+        let _ = cursor::Show;
+        if let Some(cache) = dirs::cache_dir() {
+            let path = cache.join("isi-music").join("panic.log");
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let payload = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "<non-string payload>".to_string());
+            let location = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "<unknown>".to_string());
+            let backtrace = std::backtrace::Backtrace::capture();
+            let entry = format!(
+                "=== panic at {:?}\nlocation: {location}\nmessage: {payload}\nbacktrace:\n{backtrace}\n\n",
+                std::time::SystemTime::now()
+            );
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = f.write_all(entry.as_bytes());
+            }
+        }
+        default_hook(info);
+    }));
+}
+
 fn main() -> Result<()> {
+    install_panic_hook();
+    redirect_stderr_to_cache();
     let _ = disable_raw_mode();
     let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
 
@@ -260,6 +332,13 @@ fn main() -> Result<()> {
             .block_on(cli::run_spotify_setup(&mut cfg));
     }
 
+    if arg1 == Some("setup-soloist") {
+        return tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(cli::run_soloist_setup(&mut cfg));
+    }
+
     if arg1 == Some("setup-lastfm") {
         return tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -269,8 +348,8 @@ fn main() -> Result<()> {
 
     if arg1 == Some("local-only") {
         cfg.spotify = config::SpotifyConfig {
-            client_id: cfg.spotify.client_id.clone(),
             enabled: Some(false),
+            ..cfg.spotify.clone()
         };
         cfg.save()?;
         println!("{GREEN}Spotify disabled.{RESET} Running in local-only mode.");
@@ -382,14 +461,6 @@ fn main() -> Result<()> {
             let backend = backend::StableCrosstermBackend::new(stdout);
             let mut terminal = Terminal::new(backend)?;
             terminal.clear()?;
-
-            // Panic hook: restore the terminal before unwinding.
-            let default_hook = std::panic::take_hook();
-            std::panic::set_hook(Box::new(move |info| {
-                let _ = disable_raw_mode();
-                let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
-                default_hook(info);
-            }));
 
             let mut app = match App::new(
                 #[cfg(feature = "album-art")]

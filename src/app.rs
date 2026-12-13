@@ -8,6 +8,8 @@ pub mod metadata;
 pub mod player;
 pub mod player_mgr;
 pub mod theme_mgr;
+#[cfg(feature = "album-art")]
+pub mod thumbs;
 pub mod ui;
 
 use crate::utils::debug_overlay::{DebugOverlay, LogLevel};
@@ -78,6 +80,14 @@ pub struct App {
     pub(crate) deferred_action: std::collections::VecDeque<deferred::DeferredAction>,
     live_search_deadline: Option<Instant>,
     last_live_query: String,
+    #[cfg(feature = "album-art")]
+    thumb_tx: tokio::sync::mpsc::UnboundedSender<(String, Option<image::DynamicImage>)>,
+    #[cfg(feature = "album-art")]
+    thumb_rx: tokio::sync::mpsc::UnboundedReceiver<(String, Option<image::DynamicImage>)>,
+    #[cfg(feature = "album-art")]
+    thumb_inflight: std::collections::HashSet<String>,
+    #[cfg(feature = "album-art")]
+    thumb_failed: std::collections::HashSet<String>,
 }
 
 impl App {
@@ -193,6 +203,7 @@ impl App {
 
         let mut state = UiState::new();
         state.show_album_art = cfg.show_cover_images();
+        state.show_track_thumbs = cfg.track_thumbnails();
         state.show_visualizer = cfg.show_visualizer();
         state.mono_audio = cfg.audio.mono;
         state.eq_gains = cfg.audio.eq_gains;
@@ -333,6 +344,8 @@ impl App {
         state.lastfm_connected = lastfm.is_some();
 
         let (app_event_tx, app_event_rx) = tokio::sync::mpsc::unbounded_channel();
+        #[cfg(feature = "album-art")]
+        let (thumb_tx, thumb_rx) = tokio::sync::mpsc::unbounded_channel();
 
         Ok(Self {
             seek_tx,
@@ -393,6 +406,14 @@ impl App {
             app_event_rx,
             deferred_action: std::collections::VecDeque::new(),
             live_search_deadline: None,
+            #[cfg(feature = "album-art")]
+            thumb_tx,
+            #[cfg(feature = "album-art")]
+            thumb_rx,
+            #[cfg(feature = "album-art")]
+            thumb_inflight: std::collections::HashSet::new(),
+            #[cfg(feature = "album-art")]
+            thumb_failed: std::collections::HashSet::new(),
             last_live_query: String::new(),
         })
     }
@@ -412,6 +433,7 @@ impl App {
         {
             let cfg = lock_or_recover(&*settings).config.clone();
             state.show_album_art = cfg.show_cover_images();
+            state.show_track_thumbs = cfg.track_thumbnails();
             state.show_visualizer = cfg.show_visualizer();
             state.mono_audio = cfg.audio.mono;
             state.eq_gains = cfg.audio.eq_gains;
@@ -442,6 +464,8 @@ impl App {
 
         let autoplay_enabled = lock_or_recover(&*settings).config.autoplay_enabled();
         let (app_event_tx, app_event_rx) = tokio::sync::mpsc::unbounded_channel();
+        #[cfg(feature = "album-art")]
+        let (thumb_tx, thumb_rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
             seek_tx,
             seek_rx,
@@ -487,6 +511,14 @@ impl App {
             app_event_rx,
             deferred_action: std::collections::VecDeque::new(),
             live_search_deadline: None,
+            #[cfg(feature = "album-art")]
+            thumb_tx,
+            #[cfg(feature = "album-art")]
+            thumb_rx,
+            #[cfg(feature = "album-art")]
+            thumb_inflight: std::collections::HashSet::new(),
+            #[cfg(feature = "album-art")]
+            thumb_failed: std::collections::HashSet::new(),
             last_live_query: String::new(),
         }
     }
@@ -995,6 +1027,26 @@ impl App {
             }
 
             self.player_mgr.interpolate_progress(&mut self.state);
+            let downloading = crate::player::soloist::binary::DOWNLOAD_IN_PROGRESS
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let msg = "Downloading audio component, this can take a minute...";
+            if downloading && self.player_mgr.player.is_none() {
+                let stale = self.state.status_msg.as_ref().is_none_or(|m| m.text != msg);
+                if stale {
+                    self.state.status_msg = Some(crate::ui::StatusMsg::info(msg.to_string()));
+                    self.needs_redraw = true;
+                }
+            } else if self
+                .state
+                .status_msg
+                .as_ref()
+                .is_some_and(|m| m.text == msg)
+            {
+                self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                    "Starting audio player...".to_string(),
+                ));
+                self.needs_redraw = true;
+            }
             if self.state.expire_status() {
                 self.needs_redraw = true;
             }
@@ -1002,6 +1054,9 @@ impl App {
                 self.state.osd = None;
                 self.needs_redraw = true;
             }
+
+            #[cfg(feature = "album-art")]
+            self.maintain_track_thumbs();
 
             if self.state.playback.is_playing {
                 self.state.spin_angle += delta_ms as f64 * 0.003;

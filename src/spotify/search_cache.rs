@@ -215,6 +215,8 @@ pub(super) struct CachedTrack {
     pub(super) duration_ms: u64,
     pub(super) uri: String,
     pub(super) cover_path: Option<String>,
+    #[serde(default)]
+    pub(super) thumb_url: Option<String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct CachedArtist {
@@ -260,6 +262,7 @@ impl From<FullSearchResults> for CachedSearch {
                     duration_ms: t.duration_ms,
                     uri: t.uri,
                     cover_path: t.cover_path,
+                    thumb_url: t.thumb_url,
                 })
                 .collect(),
             artists: r
@@ -314,6 +317,7 @@ impl From<FullSearchResults> for CachedSearch {
                     duration_ms: t.duration_ms,
                     uri: t.uri,
                     cover_path: t.cover_path,
+                    thumb_url: t.thumb_url,
                 })
                 .collect(),
             tracks_total: r.tracks_total,
@@ -339,6 +343,7 @@ impl From<CachedSearch> for FullSearchResults {
                     duration_ms: t.duration_ms,
                     uri: t.uri,
                     cover_path: t.cover_path,
+                    thumb_url: t.thumb_url,
                     added_at: None,
                 })
                 .collect(),
@@ -394,6 +399,7 @@ impl From<CachedSearch> for FullSearchResults {
                     duration_ms: t.duration_ms,
                     uri: t.uri,
                     cover_path: t.cover_path,
+                    thumb_url: t.thumb_url,
                     added_at: None,
                 })
                 .collect(),

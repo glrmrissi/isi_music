@@ -4,7 +4,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{List, ListItem},
+    widgets::{HighlightSpacing, List, ListItem},
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -58,7 +58,12 @@ impl Ui {
                         pad_right(&clamp_text(&t.artist, artist_w.max(6)), artist_w.max(6));
                     ListItem::new(Line::from(vec![
                         Span::styled(
-                            format!("{:>width$}. ", display_idx + 1, width = num_width),
+                            format!(
+                                "{}{:>width$}. ",
+                                if state.show_track_thumbs { "   " } else { "" },
+                                display_idx + 1,
+                                width = num_width
+                            ),
                             Style::default().fg(self.theme.text_secondary),
                         ),
                         Span::styled(name_text, style),
@@ -72,6 +77,7 @@ impl Ui {
                     ]))
                 },
             );
+            let rows_rendered = items.len();
             let list = List::new(items)
                 .highlight_style(
                     Style::default()
@@ -79,8 +85,11 @@ impl Ui {
                         .fg(self.theme.primary)
                         .add_modifier(Modifier::BOLD),
                 )
-                .highlight_symbol(self.theme.highlight_symbol.as_str());
+                .highlight_symbol(self.theme.highlight_symbol.as_str())
+                .highlight_spacing(HighlightSpacing::Always);
             render_list_window(frame, list, area, &mut state.track_list, start, selected);
+            #[cfg(feature = "album-art")]
+            self.render_track_thumbs(frame, state, area, start, rows_rendered);
             return;
         }
 
@@ -158,7 +167,12 @@ impl Ui {
                     pad_right(&clamp_text(&t.artist, artist_w.max(6)), artist_w.max(6));
                 ListItem::new(Line::from(vec![
                     Span::styled(
-                        format!("{:>width$}. ", display_idx + 1, width = num_width),
+                        format!(
+                            "{}{:>width$}. ",
+                            if state.show_track_thumbs { "   " } else { "" },
+                            display_idx + 1,
+                            width = num_width
+                        ),
                         Style::default().fg(self.theme.text_secondary),
                     ),
                     Span::styled(name_text, style),
@@ -173,6 +187,7 @@ impl Ui {
             },
         );
 
+        let rows_rendered = items.len();
         let list = List::new(items)
             .block(block)
             .highlight_style(
@@ -181,9 +196,63 @@ impl Ui {
                     .fg(self.theme.primary)
                     .add_modifier(Modifier::BOLD),
             )
-            .highlight_symbol(self.theme.highlight_symbol.as_str());
+            .highlight_symbol(self.theme.highlight_symbol.as_str())
+            .highlight_spacing(HighlightSpacing::Always);
 
         render_list_window(frame, list, area, &mut state.track_list, start, selected);
+        #[cfg(feature = "album-art")]
+        self.render_track_thumbs(frame, state, inner, start, rows_rendered);
+    }
+
+    #[cfg(feature = "album-art")]
+    fn render_track_thumbs(
+        &self,
+        frame: &mut Frame,
+        state: &mut UiState,
+        list_inner: Rect,
+        start: usize,
+        count: usize,
+    ) {
+        use ratatui_image::protocol::StatefulProtocol;
+
+        if !state.show_track_thumbs {
+            return;
+        }
+        let symbol_w = UnicodeWidthStr::width(self.theme.highlight_symbol.as_str()) as u16;
+        let img_x = list_inner.x + symbol_w;
+        let mut rows: Vec<(u16, String)> = Vec::new();
+        for r in 0..count {
+            let di = start + r;
+            if di >= state.sorted_track_indices.len() {
+                break;
+            }
+            let real = state.sorted_track_indices[di];
+            let Some(t) = state.tracks.get(real) else {
+                continue;
+            };
+            let Some(url) = &t.thumb_url else {
+                continue;
+            };
+            if !state.thumb_protocols.contains_key(url) {
+                continue;
+            }
+            rows.push((list_inner.y + r as u16, url.clone()));
+        }
+        for (y, url) in rows {
+            if let Some(proto) = state.thumb_protocols.get_mut(&url) {
+                let rect = Rect {
+                    x: img_x,
+                    y,
+                    width: 2,
+                    height: 1,
+                };
+                frame.render_stateful_widget(
+                    ratatui_image::StatefulImage::<StatefulProtocol>::default(),
+                    rect,
+                    proto,
+                );
+            }
+        }
     }
 
     pub fn render_albums(&self, frame: &mut Frame, state: &mut UiState, area: Rect) {

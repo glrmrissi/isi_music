@@ -129,6 +129,7 @@ impl SpotifyClient {
                     duration_ms: t["duration_ms"].as_u64().unwrap_or(0),
                     uri,
                     cover_path: None,
+                    thumb_url: crate::spotify::types::smallest_image_url(t),
                     added_at: None,
                 })
             })
@@ -355,6 +356,7 @@ impl SpotifyClient {
                                     duration_ms: t["duration_ms"].as_u64().unwrap_or(0),
                                     uri,
                                     cover_path: None,
+                                    thumb_url: crate::spotify::types::smallest_image_url(t),
                                     added_at: None,
                                 });
                             }
