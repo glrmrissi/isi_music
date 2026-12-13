@@ -78,5 +78,6 @@ impl Drop for MonitorCapture {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
         let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
