@@ -103,18 +103,21 @@ jobs:
           - os: ubuntu-24.04
             label: Linux x86_64
             target: x86_64-unknown-linux-gnu
+            builder: cargo
             artifact_name: isi-music
             asset_name: isi-music-linux-x86_64
 
           - os: ubuntu-24.04
             label: Linux ARM64
             target: aarch64-unknown-linux-gnu
+            builder: cross
             artifact_name: isi-music
             asset_name: isi-music-linux-arm64
 
           - os: windows-latest
             label: Windows x86_64
             target: x86_64-pc-windows-msvc
+            builder: cargo
             artifact_name: isi-music.exe
             asset_name: isi-music-windows-x86_64.exe
 
@@ -125,7 +128,7 @@ jobs:
           fetch-depth: 0
 
       - name: Install system dependencies (Linux)
-        if: matrix.os == 'ubuntu-24.04'
+        if: matrix.os == 'ubuntu-24.04' && matrix.builder == 'cargo'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y \
@@ -135,22 +138,11 @@ jobs:
             libdbus-1-dev \
             libssl-dev
 
-      - name: Install ARM64 cross-compile dependencies
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          sudo dpkg --add-architecture arm64
-          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
-            sudo sed -i 's/^URIs:/Architectures: amd64\nURIs:/' /etc/apt/sources.list.d/ubuntu.sources
-          fi
-          . /etc/os-release
-          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports ${VERSION_CODENAME} main restricted universe multiverse" | sudo tee /etc/apt/sources.list.d/arm64.list
-          echo "deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports ${VERSION_CODENAME}-updates main restricted universe multiverse" | sudo tee -a /etc/apt/sources.list.d/arm64.list
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends --allow-downgrades \
-            gcc-aarch64-linux-gnu \
-            g++-aarch64-linux-gnu \
-            libasound2-dev:arm64 \
-            libc6-dev:arm64
+      - name: Install cross (ARM64)
+        if: matrix.builder == 'cross'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cross
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -168,22 +160,12 @@ jobs:
           echo "LASTFM_API_SECRET=${{ secrets.LASTFM_API_SECRET }}" >> $GITHUB_ENV
         shell: bash
 
-      - name: Set ARM64 cross-compile environment
-        if: matrix.target == 'aarch64-unknown-linux-gnu'
-        run: |
-          echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
-          echo "CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++" >> $GITHUB_ENV
-          echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc" >> $GITHUB_ENV
-          echo "PKG_CONFIG_ALLOW_CROSS=1" >> $GITHUB_ENV
-          echo "PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig" >> $GITHUB_ENV
-          echo "PKG_CONFIG_SYSROOT_DIR=/" >> $GITHUB_ENV
-
       - name: Build full binary
         shell: bash
         env:
           OPENSSL_STATIC: 1
         run: |
-          cargo build \
+          ${{ matrix.builder }} build \
             --release \
             --locked \
             --target ${{ matrix.target }} \
@@ -197,7 +179,7 @@ jobs:
         env:
           OPENSSL_STATIC: 1
         run: |
-          cargo build \
+          ${{ matrix.builder }} build \
             --release \
             --locked \
             --target ${{ matrix.target }} \
