@@ -22,7 +22,7 @@ hyper-proxy2 = { path = "patches/hyper-proxy2" }
 
 [dependencies]
 # Async runtime
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "io-util", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "net", "io-util", "signal", "process"] }
 futures = "0.3"
 
 # TUI
@@ -31,6 +31,9 @@ crossterm = "0.29"
 
 # Spotify API
 chrono = "0.4"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }
+flate2 = "1"
+tar = "0.4"
 
 # Spotify Connect / native audio
 librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
@@ -138,6 +141,8 @@ console   = "0.15"
 notify = "7"
 sysinfo = { version = "0.36.1", default-features = false, features = ["system"] }
 fuzzy-matcher = "0.3.7"
+fs2 = "0.4.3"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 # Global media hotkeys + native toasts + SMTC (Windows)
 [target.'cfg(windows)'.dependencies]

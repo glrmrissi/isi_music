@@ -3,11 +3,11 @@ use tracing::{info, warn};
 
 use crate::App;
 use crate::app::deferred::AppEvent;
-use crate::player::{AudioPlayer, NativePlayer};
 use crate::ui::{Focus, SearchPanel};
 
 impl App {
     pub fn on_track_started(&mut self) {
+        tracing::info!("on_track_started fired: {}", self.state.playback.title);
         self.integrations.reset_scrobble();
 
         self.state.osd = Some(crate::ui::Osd::new(
@@ -129,6 +129,9 @@ impl App {
                 });
 
             if let Some(track) = track {
+                if track.uri == self.current_track_uri {
+                    return;
+                }
                 self.state.playback.title = track.name.clone();
                 self.state.playback.artist = track.artist.clone();
                 self.state.playback.album = track.album.clone();
@@ -490,21 +493,13 @@ impl App {
         let tx = self.app_event_tx.clone();
         tokio::spawn(async move {
             use crate::app::deferred::PlayerBuildError;
-            let result = match spotify.get_access_token().await {
-                Ok(token) => tokio::time::timeout(
-                    std::time::Duration::from_secs(15),
-                    NativePlayer::new(token, false, bitrate, gapless),
-                )
-                .await
-                .map_err(|_| PlayerBuildError::Timeout("Spotify reconnect timed out".to_string()))
-                .and_then(|r| {
-                    r.map(|p| Box::new(p) as Box<dyn AudioPlayer>)
-                        .map_err(PlayerBuildError::from_anyhow)
-                }),
-                Err(e) => Err(PlayerBuildError::from_anyhow(
-                    e.context("Spotify token refresh failed"),
-                )),
-            };
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                crate::player::build_streaming_player(spotify, bitrate, gapless),
+            )
+            .await
+            .map_err(|_| PlayerBuildError::Timeout("Spotify reconnect timed out".to_string()))
+            .and_then(|r| r.map_err(PlayerBuildError::from_anyhow));
             let _ = tx.send(crate::app::deferred::AppEvent::PlayerBuilt {
                 kind: crate::app::deferred::PlayerBuildKind::Reconnect,
                 result,

@@ -63,6 +63,13 @@ pub struct SpotifyConfig {
     /// prompt, no Spotify sections in the library, no streaming (default: true).
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// Streaming backend: "librespot" (default) or "soloist".
+    #[serde(default)]
+    pub backend: Option<String>,
+    /// Spotify Connect device name advertised by the soloist backend
+    /// (default: "isi-music").
+    #[serde(default)]
+    pub soloist_device_name: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
@@ -80,6 +87,7 @@ pub struct AppOptionsConfig {
     pub compact_mode_default: Option<bool>,
     /// When the queue ends, automatically fetch and queue recommended tracks (default: true)
     pub autoplay: Option<bool>,
+    pub track_thumbnails: Option<bool>,
     /// Hot-reload theme.toml and keybinds.toml on file change (default: true)
     pub hot_reload: Option<bool>,
     /// Windows System Media Transport Controls overlay (default: true)
@@ -108,6 +116,8 @@ pub struct UiConfig {
     pub show_breadcrumb: Option<bool>,
     #[serde(default)]
     pub autoplay: Option<bool>,
+    #[serde(default)]
+    pub track_thumbnails: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Default, Clone)]
@@ -199,6 +209,18 @@ impl AppConfig {
     }
 
     /// Spotify is enabled by default; only disabled if explicitly set to false.
+    pub fn soloist_backend(&self) -> bool {
+        self.spotify.backend.as_deref() == Some("soloist")
+    }
+
+    pub fn soloist_device_name(&self) -> String {
+        self.spotify
+            .soloist_device_name
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "isi-music".to_string())
+    }
+
     pub fn spotify_enabled(&self) -> bool {
         self.spotify.enabled.unwrap_or(true)
     }
@@ -235,6 +257,13 @@ impl AppConfig {
             .show_visualizer
             .or(self.options.show_visualizer)
             .unwrap_or(true)
+    }
+
+    pub fn track_thumbnails(&self) -> bool {
+        self.ui
+            .track_thumbnails
+            .or(self.options.track_thumbnails)
+            .unwrap_or(false)
     }
 
     pub fn compact_mode_default(&self) -> bool {
