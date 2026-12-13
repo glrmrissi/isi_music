@@ -712,7 +712,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
                 .handle()
                 .and_then(capture::MonitorCapture::spawn);
             if self.capture.is_none() {
-                warn!("soloist: pipewire monitor capture unavailable, visualizer disabled");
+                warn!("soloist: system audio capture unavailable, visualizer disabled");
             }
         } else if !enabled {
             self.capture = None;
