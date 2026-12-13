@@ -37,6 +37,8 @@ struct SoloState {
     upcoming_len: usize,
     is_active: bool,
     volume_applied: bool,
+    boot_pause_pending: bool,
+    pending_target: Option<(String, std::time::Instant)>,
 }
 
 impl Clone for SoloState {
@@ -61,7 +63,35 @@ impl Clone for SoloState {
             upcoming_len: self.upcoming_len,
             is_active: self.is_active,
             volume_applied: self.volume_applied,
+            boot_pause_pending: self.boot_pause_pending,
+            pending_target: self.pending_target.clone(),
         }
+    }
+}
+
+impl SoloState {
+    /// Drop stale server-context events while a user-initiated playback start
+    /// is in flight. Returns true when the event for `uri` must be ignored.
+    fn pending_filters(&mut self, uri: &str) -> bool {
+        let Some((target, at)) = &self.pending_target else {
+            return false;
+        };
+        if at.elapsed() > std::time::Duration::from_secs(8) || uri == target {
+            self.pending_target = None;
+            return false;
+        }
+        !uri.is_empty()
+    }
+
+    fn pending_position_blocked(&mut self) -> bool {
+        let Some((target, at)) = &self.pending_target else {
+            return false;
+        };
+        if at.elapsed() > std::time::Duration::from_secs(8) || self.item_uri == *target {
+            self.pending_target = None;
+            return false;
+        }
+        true
     }
 }
 
@@ -233,6 +263,8 @@ impl SoloistPlayer {
 
         let state = Arc::new(Mutex::new(SoloState {
             volume: 80,
+            boot_pause_pending: true,
+            pending_target: None,
             ..SoloState::default()
         }));
         let (event_tx, events) = tokio::sync::mpsc::unbounded_channel();
@@ -296,7 +328,13 @@ impl SoloistPlayer {
             info!("soloist evt: {ty}");
             match ty {
                 "playback_state" => {
-                    let (track_changed, became_playing, became_paused, ended) = {
+                    if let Some(uri) = dig_str(&evt, &["item", "uri"]) {
+                        let mut st = state.lock().unwrap();
+                        if st.pending_filters(uri) {
+                            continue;
+                        }
+                    }
+                    let (track_changed, became_playing, became_paused, ended, boot_pause) = {
                         let mut st = state.lock().unwrap();
                         let was_playing = st.status == "playing";
                         let had_item = !st.item_uri.is_empty();
@@ -305,6 +343,12 @@ impl SoloistPlayer {
                         if changed {
                             reconcile_index(&mut st, &prev_uri);
                         }
+                        let mut boot_pause = false;
+                        if st.boot_pause_pending && st.status == "playing" {
+                            st.boot_pause_pending = false;
+                            st.status = "paused".to_string();
+                            boot_pause = true;
+                        }
                         let now_playing = st.status == "playing";
                         let ended = had_item && st.item_uri.is_empty();
                         (
@@ -312,8 +356,12 @@ impl SoloistPlayer {
                             now_playing && !was_playing,
                             was_playing && !now_playing && st.status == "paused",
                             ended,
+                            boot_pause,
                         )
                     };
+                    if boot_pause {
+                        ws::simple(&ws_tx, "pause");
+                    }
                     if became_playing {
                         let _ = event_tx.send(PlayerNotification::Playing);
                     }
@@ -328,6 +376,12 @@ impl SoloistPlayer {
                     }
                 }
                 "track_changed" => {
+                    if let Some(uri) = dig_str(&evt, &["item", "uri"]) {
+                        let mut st = state.lock().unwrap();
+                        if st.pending_filters(uri) {
+                            continue;
+                        }
+                    }
                     let mut st = state.lock().unwrap();
                     let prev_uri = st.item_uri.clone();
                     if let Some(item) = evt.get("item")
@@ -367,6 +421,9 @@ impl SoloistPlayer {
                 }
                 "position_sync" => {
                     if let Ok(mut st) = state.lock() {
+                        if st.pending_position_blocked() {
+                            continue;
+                        }
                         if let Some(pos) = dig_u64(&evt, &["position", "position_ms"])
                             .or_else(|| dig_u64(&evt, &["position_ms"]))
                         {
@@ -456,6 +513,13 @@ impl SoloistPlayer {
     }
 
     fn play_uris_via_api(&self, uris: Vec<String>, start_index: usize) {
+        {
+            let mut st = self.state.lock().unwrap();
+            st.boot_pause_pending = false;
+            if let Some(target) = uris.get(start_index) {
+                st.pending_target = Some((target.clone(), std::time::Instant::now()));
+            }
+        }
         let spotify = Arc::clone(&self.spotify);
         let device_name = self.device_name.clone();
         let device_id_cache = Arc::clone(&self.device_id);
@@ -609,6 +673,11 @@ impl crate::player::AudioPlayer for SoloistPlayer {
             return false;
         }
         let qt = self.user_q.remove(index);
+        {
+            let mut st = self.state.lock().unwrap();
+            st.boot_pause_pending = false;
+            st.pending_target = Some((qt.uri.clone(), std::time::Instant::now()));
+        }
         let mut extra = serde_json::Map::new();
         extra.insert("uri".into(), qt.uri.clone().into());
         ws::send(&self.ws, "play", extra);
@@ -617,6 +686,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
     }
 
     fn play(&mut self) {
+        self.state.lock().unwrap().boot_pause_pending = false;
         ws::simple(&self.ws, "play");
     }
 
@@ -675,12 +745,20 @@ impl crate::player::AudioPlayer for SoloistPlayer {
             }
         };
         if has_next {
+            let mut st = self.state.lock().unwrap();
+            st.boot_pause_pending = false;
+            st.pending_target = None;
+            drop(st);
             ws::simple(&self.ws, "skip_next");
         }
         has_next
     }
 
     fn prev(&mut self) -> bool {
+        let mut st = self.state.lock().unwrap();
+        st.boot_pause_pending = false;
+        st.pending_target = None;
+        drop(st);
         ws::simple(&self.ws, "skip_prev");
         true
     }
@@ -833,5 +911,90 @@ impl crate::player::AudioPlayer for SoloistPlayer {
             waveform: None,
             context_uri: st.context_uri,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn state() -> SoloState {
+        SoloState {
+            status: "paused".into(),
+            item_uri: "spotify:track:old".into(),
+            title: String::new(),
+            artist: String::new(),
+            album: String::new(),
+            art_url: None,
+            duration_ms: 0,
+            progress_ms: 0,
+            progress_at_ms: 0,
+            volume: 50,
+            shuffle: false,
+            repeat: RepeatState::Off,
+            logged_in: true,
+            context_uri: None,
+            queue_uris: vec![],
+            current_index: None,
+            upcoming_len: 0,
+            is_active: true,
+            volume_applied: true,
+            boot_pause_pending: false,
+            pending_target: None,
+        }
+    }
+
+    #[test]
+    fn stale_context_events_filtered_while_pending() {
+        let mut st = state();
+        st.pending_target = Some(("spotify:track:new".into(), Instant::now()));
+        assert!(st.pending_filters("spotify:track:old"));
+        assert!(st.pending_filters("spotify:track:other"));
+    }
+
+    #[test]
+    fn matching_target_clears_pending_and_passes() {
+        let mut st = state();
+        st.pending_target = Some(("spotify:track:new".into(), Instant::now()));
+        assert!(!st.pending_filters("spotify:track:new"));
+        assert!(st.pending_target.is_none());
+        assert!(!st.pending_filters("spotify:track:old"));
+    }
+
+    #[test]
+    fn expired_pending_passes_and_clears() {
+        let mut st = state();
+        st.pending_target = Some((
+            "spotify:track:new".into(),
+            Instant::now() - Duration::from_secs(10),
+        ));
+        assert!(!st.pending_filters("spotify:track:old"));
+        assert!(st.pending_target.is_none());
+    }
+
+    #[test]
+    fn empty_uri_events_pass_through() {
+        let mut st = state();
+        st.pending_target = Some(("spotify:track:new".into(), Instant::now()));
+        assert!(!st.pending_filters(""));
+        assert!(st.pending_target.is_some());
+    }
+
+    #[test]
+    fn position_blocked_until_target_confirmed() {
+        let mut st = state();
+        st.pending_target = Some(("spotify:track:new".into(), Instant::now()));
+        assert!(st.pending_position_blocked());
+        st.item_uri = "spotify:track:new".into();
+        assert!(!st.pending_position_blocked());
+        assert!(st.pending_target.is_none());
+    }
+
+    #[test]
+    fn no_pending_no_filtering() {
+        let mut st = state();
+        assert!(!st.pending_filters("spotify:track:anything"));
+        assert!(!st.pending_position_blocked());
     }
 }
