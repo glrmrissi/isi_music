@@ -13,34 +13,34 @@ pub fn thumb_disk_path(url: &str) -> Option<PathBuf> {
 
 pub async fn load_thumb(http: &reqwest::Client, url: &str) -> Option<DynamicImage> {
     let path = thumb_disk_path(url);
-    let mut bytes = None;
     if let Some(p) = &path
         && let Ok(b) = tokio::fs::read(p).await
     {
-        bytes = Some(b);
+        if let Ok(img) = image::load_from_memory(&b) {
+            return Some(img);
+        }
+        let _ = tokio::fs::remove_file(p).await;
     }
-    if bytes.is_none() {
-        const MAX_THUMB_BYTES: u64 = 4 * 1024 * 1024;
-        let resp = http.get(url).send().await.ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        if resp.content_length().is_some_and(|l| l > MAX_THUMB_BYTES) {
-            return None;
-        }
-        let b = resp.bytes().await.ok()?.to_vec();
-        if b.len() as u64 > MAX_THUMB_BYTES {
-            return None;
-        }
-        if let Some(p) = &path {
-            if let Some(parent) = p.parent() {
-                let _ = tokio::fs::create_dir_all(parent).await;
-            }
-            let _ = tokio::fs::write(p, &b).await;
-        }
-        bytes = Some(b);
+    const MAX_THUMB_BYTES: u64 = 4 * 1024 * 1024;
+    let resp = http.get(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
     }
-    image::load_from_memory(&bytes?).ok()
+    if resp.content_length().is_some_and(|l| l > MAX_THUMB_BYTES) {
+        return None;
+    }
+    let b = resp.bytes().await.ok()?.to_vec();
+    if b.len() as u64 > MAX_THUMB_BYTES {
+        return None;
+    }
+    let img = image::load_from_memory(&b).ok()?;
+    if let Some(p) = &path {
+        if let Some(parent) = p.parent() {
+            let _ = tokio::fs::create_dir_all(parent).await;
+        }
+        let _ = tokio::fs::write(p, &b).await;
+    }
+    Some(img)
 }
 
 impl App {
@@ -52,7 +52,16 @@ impl App {
                 Some(img) => {
                     const PROTO_CAP: usize = 600;
                     if self.state.thumb_protocols.len() >= PROTO_CAP {
-                        self.state.thumb_protocols.clear();
+                        let drop: Vec<String> = self
+                            .state
+                            .thumb_protocols
+                            .keys()
+                            .take(PROTO_CAP / 4)
+                            .cloned()
+                            .collect();
+                        for k in drop {
+                            self.state.thumb_protocols.remove(&k);
+                        }
                     }
                     let img = img.thumbnail(32, 32);
                     let proto = self.picker.new_resize_protocol(img);
@@ -62,7 +71,15 @@ impl App {
                 None => {
                     const FAIL_CAP: usize = 1000;
                     if self.thumb_failed.len() >= FAIL_CAP {
-                        self.thumb_failed.clear();
+                        let drop: Vec<String> = self
+                            .thumb_failed
+                            .iter()
+                            .take(FAIL_CAP / 4)
+                            .cloned()
+                            .collect();
+                        for k in drop {
+                            self.thumb_failed.remove(&k);
+                        }
                     }
                     self.thumb_failed.insert(url);
                 }
