@@ -154,11 +154,11 @@ impl SettingsPanel {
                 let count = {
                     #[cfg(all(feature = "album-art", feature = "palette"))]
                     {
-                        12
+                        13
                     }
                     #[cfg(all(feature = "album-art", not(feature = "palette")))]
                     {
-                        11
+                        12
                     }
                     #[cfg(not(feature = "album-art"))]
                     {
@@ -629,14 +629,12 @@ impl SettingsPanel {
         frame.render_stateful_widget(list, inner, &mut list_state);
     }
 
-    fn render_general_section(
+    fn general_items(
         &self,
-        frame: &mut Frame,
         state: &UiState,
-        area: Rect,
         theme: &Theme,
         autoplay_enabled: bool,
-    ) {
+    ) -> Vec<(&'static str, &'static str, bool)> {
         let mut items = vec![
             #[cfg(feature = "album-art")]
             ("Cover Images", "", state.show_album_art),
@@ -680,6 +678,18 @@ impl SettingsPanel {
         #[cfg(windows)]
         items.push(("Global Media Hotkeys", "", self.config.media_keys_enabled()));
 
+        items
+    }
+
+    fn render_general_section(
+        &self,
+        frame: &mut Frame,
+        state: &UiState,
+        area: Rect,
+        theme: &Theme,
+        autoplay_enabled: bool,
+    ) {
+        let items = self.general_items(state, theme, autoplay_enabled);
         self.render_item_list(frame, area, "General", &items, theme);
     }
 
@@ -1123,5 +1133,53 @@ impl SettingsPanel {
             .style(Style::default().bg(theme.background))
             .wrap(Wrap { trim: false });
         frame.render_widget(paragraph, inner);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::state::UiState;
+
+    fn test_panel() -> SettingsPanel {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let db = tmp.path().join("cache.db");
+        let cm = CacheManager::new_with_path(db.to_str().unwrap()).unwrap();
+        std::mem::forget(tmp);
+        let settings =
+            std::sync::Arc::new(std::sync::Mutex::new(crate::settings::Settings::default()));
+        SettingsPanel::new(cm, settings)
+    }
+
+    #[test]
+    fn general_section_item_count_matches_rendered_items() {
+        let panel = test_panel();
+        let state = UiState::new();
+        let theme = Theme::default();
+        let rendered = panel.general_items(&state, &theme, true).len();
+        let nav_count = {
+            let p = {
+                let mut p = test_panel();
+                p.focused_section = SettingsSection::General;
+                p
+            };
+            p.items_in_section()
+        };
+        assert_eq!(
+            nav_count, rendered,
+            "items_in_section drifted from general_items; update the count"
+        );
+    }
+
+    #[test]
+    fn general_section_last_item_is_reachable() {
+        let mut panel = test_panel();
+        panel.focused_section = SettingsSection::General;
+        let count = panel.items_in_section();
+        panel.selected_item = 0;
+        for _ in 0..count {
+            panel.nav_items(1);
+        }
+        assert!(panel.selected_item < count);
     }
 }
