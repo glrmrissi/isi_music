@@ -1,3 +1,10 @@
+[build.env]
+passthrough = [
+  "LASTFM_API_KEY",
+  "LASTFM_API_SECRET",
+  "OPENSSL_STATIC",
+]
+
 [target.aarch64-unknown-linux-gnu]
 dockerfile = "docker/Dockerfile.aarch64-unknown-linux-gnu"
 
