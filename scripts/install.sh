@@ -96,7 +96,19 @@ if command_exists "$BINARY_NAME" && [[ "${1:-}" != "--force" ]]; then
 fi
 
 if [[ -z "${SKIP_DOWNLOAD:-}" ]]; then
-    DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/isi-music-linux-x86_64"
+    case "$(uname -m)" in
+        x86_64|amd64)
+            ASSET_NAME="isi-music-linux-x86_64"
+            ;;
+        aarch64|arm64)
+            ASSET_NAME="isi-music-linux-arm64"
+            ;;
+        *)
+            fail "Unsupported architecture: $(uname -m)"
+            exit 1
+            ;;
+    esac
+    DOWNLOAD_URL="https://github.com/${REPO}/releases/latest/download/${ASSET_NAME}"
     TMP_FILE="/tmp/${BINARY_NAME}-download"
 
     info "Downloading latest release from GitHub…"

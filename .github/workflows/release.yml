@@ -218,7 +218,7 @@ jobs:
           fi
 
           # Package Linux binaries as tar.gz for Homebrew compatibility
-          if [ "${{ matrix.os }}" = "ubuntu-latest" ]; then
+          if [ "${{ runner.os }}" = "Linux" ]; then
             mkdir -p tarball-full tarball-minimal
             cp "$FULL_PATH" "tarball-full/${{ matrix.artifact_name }}"
             cp "$MINIMAL_PATH" "tarball-minimal/${{ matrix.artifact_name }}"
@@ -357,9 +357,15 @@ jobs:
 
       - name: Compute SHA256 checksums
         id: sha
+        shell: bash
         run: |
+          set -euo pipefail
           X86_SHA=$(sha256sum artifacts/isi-music-linux-x86_64.tar.gz | awk '{print $1}')
           ARM_SHA=$(sha256sum artifacts/isi-music-linux-arm64.tar.gz | awk '{print $1}')
+          if [[ ! "$X86_SHA" =~ ^[0-9a-f]{64}$ ]] || [[ ! "$ARM_SHA" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid or missing tarball checksum"
+            exit 1
+          fi
           echo "x86_sha=$X86_SHA" >> "$GITHUB_OUTPUT"
           echo "arm_sha=$ARM_SHA" >> "$GITHUB_OUTPUT"
 
