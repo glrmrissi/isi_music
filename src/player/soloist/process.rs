@@ -146,7 +146,49 @@ fn reap_orphaned_soloists(binary_path: &std::path::Path) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn matching_soloist_path(exe: &std::path::Path, target: &std::path::Path) -> bool {
+    let Ok(exe) = exe.canonicalize() else {
+        return false;
+    };
+    exe.to_string_lossy()
+        .eq_ignore_ascii_case(&target.to_string_lossy())
+}
+
+#[cfg(windows)]
+fn reap_orphaned_soloists(binary_path: &std::path::Path) {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(target) = binary_path.canonicalize() else {
+        return;
+    };
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
+    let self_pid = Pid::from_u32(std::process::id());
+    for (pid, proc_info) in sys.processes() {
+        if *pid == self_pid {
+            continue;
+        }
+        let Some(exe) = proc_info.exe() else {
+            continue;
+        };
+        if !matching_soloist_path(exe, &target) {
+            continue;
+        }
+        let is_orphan = proc_info
+            .parent()
+            .is_none_or(|ppid| sys.process(ppid).is_none());
+        if is_orphan {
+            tracing::warn!("reaping orphaned soloist (pid {pid}) from a previous crashed session");
+            let _ = proc_info.kill();
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn reap_orphaned_soloists(_binary_path: &std::path::Path) {}
 
 pub async fn store_api_key(key: &str) -> Result<()> {
@@ -226,6 +268,30 @@ pub fn soloist_process_running() -> bool {
             }
         }
     }
+    #[cfg(windows)]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let Ok(target) = binary::binary_path().and_then(|p| {
+            p.canonicalize()
+                .map_err(|e| anyhow::anyhow!("canonicalize: {e}"))
+        }) else {
+            return false;
+        };
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        let self_pid = Pid::from_u32(std::process::id());
+        return sys.processes().iter().any(|(pid, proc_info)| {
+            *pid != self_pid
+                && proc_info
+                    .exe()
+                    .is_some_and(|exe| matching_soloist_path(exe, &target))
+        });
+    }
+    #[cfg(not(windows))]
     false
 }
 
