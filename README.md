@@ -116,7 +116,7 @@ Streaming and the Web API are authenticated independently.
 
 ### Streaming backend (Soloist)
 
-Soloist is the default streaming backend. Generate your personal API key at the Soloist page of the Spotify Developer dashboard (requires Spotify Premium; each user generates their own key) and store it with:
+The interactive setup wizard recommends and defaults to Soloist, writing `backend = "soloist"` to `config.toml`. When `backend` is omitted in an existing `config.toml`, `isi-music` keeps `librespot` as the fallback for backward compatibility. Generate your personal API key at the Soloist page of the Spotify Developer dashboard (requires Spotify Premium; each user generates their own key) and store it with:
 
 ```bash
 isi-music setup-soloist
@@ -172,6 +172,11 @@ Refresh tokens are stored with `0600` permissions under the platform data direct
 | `c` | Jump to the playing track |
 | `a` | Add the selected track to the queue |
 | `Delete` | Remove from queue |
+| `K` / `J` | Move selected queue item up or down |
+| `X` | Clear queue (with confirmation) |
+| `S` | Save queue as Spotify playlist and/or local `.m3u` |
+| `[` / `]` / `\` | Set A, set B, or clear A-B loop |
+| `Alt+-` / `Alt+=` / `Alt+0` | Adjust or reset local playback speed (`0.5x` to `2.0x`) |
 | `l` | Like the current track (Spotify tracks only) |
 | `o` | Sort tracks |
 | `A` | Add to playlist |
@@ -193,25 +198,44 @@ All keybindings can be overridden in `keybinds.toml`.
 
 ### CLI commands
 
+Both TUI mode and daemon mode listen on the local IPC socket or named pipe, so status and playback commands work whichever mode is active.
+
 ```bash
-isi-music --status
-isi-music --devices
-isi-music --device <name>
+isi-music --status [--json]
+isi-music --now-playing [--json]
+isi-music --play-pause
+isi-music --pause
+isi-music --play [<ID|name>]
 isi-music --next
 isi-music --prev
 isi-music --toggle
+isi-music --seek <ms|+ms|-ms>
+isi-music --volume <0-100|+n|-n>
 isi-music --vol+
 isi-music --vol-
+isi-music --queue-clear
+isi-music --queue-save
+isi-music --loop-a
+isi-music --loop-b
+isi-music --loop-clear
+isi-music --speed <0.5-2.0>
+isi-music --speed-up
+isi-music --speed-down
+isi-music --speed-reset
+isi-music --devices
+isi-music --device <name>
 isi-music --playlists
-isi-music --play <ID|name>
 isi-music --liked [--limit N]
 isi-music --search <query>
 isi-music --search-global <query>
 isi-music --ls [--limit N]
 isi-music --play-id <N>
 isi-music --clear-logs
+isi-music doctor
 isi-music update
 ```
+
+`--loop-*`, `--speed*`, and `--queue-save` are available in TUI mode only. `--playlists`, `--liked`, `--search`, `--search-global`, `--ls`, `--play-id`, `--devices`, and `--device` are available in daemon mode only. When `[spotify] backend = "soloist"` and Spotify is enabled, `isi-music doctor` also checks the Soloist binary expiry, pinned SHA-256 hash, API key, pairing state, lock state, and Linux `pactl`/`parec` tools for the visualizer.
 
 ### Daemon mode
 
