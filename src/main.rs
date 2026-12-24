@@ -54,6 +54,24 @@ fn redirect_stderr_to_cache() {
 #[cfg(not(unix))]
 fn redirect_stderr_to_cache() {}
 
+#[cfg(feature = "album-art")]
+fn terminal_responds_to_queries() -> bool {
+    if std::env::var_os("TMUX").is_some() {
+        return false;
+    }
+    match std::env::var("TERM") {
+        Ok(term) => {
+            let term = term.to_ascii_lowercase();
+            !term.starts_with("screen") && !term.starts_with("tmux")
+        }
+        Err(_) => {
+            cfg!(windows)
+                && (std::env::var_os("WT_SESSION").is_some()
+                    || std::env::var_os("TERM_PROGRAM").is_some())
+        }
+    }
+}
+
 fn install_panic_hook() {
     use crossterm::cursor;
     use crossterm::event::DisableMouseCapture;
@@ -101,9 +119,6 @@ fn install_panic_hook() {
 
 fn main() -> Result<()> {
     install_panic_hook();
-    redirect_stderr_to_cache();
-    let _ = disable_raw_mode();
-    let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
 
     // Load only the config dir .env; dotenvy::dotenv() would also read the
     // cwd's .env, letting an untrusted directory inject vars like HTTPS_PROXY.
@@ -117,6 +132,14 @@ fn main() -> Result<()> {
         libc::mallopt(libc::M_MMAP_THRESHOLD, 40960);
         // aggressive auto-trim
         libc::mallopt(libc::M_TRIM_THRESHOLD, 4096);
+    }
+
+    // Rust ignores SIGPIPE by default, turning writes to a closed pipe into
+    // broken-pipe panics (e.g. `isi-music ls | head -3`). Restore the default
+    // disposition so the process exits silently like a normal Unix CLI.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
 
     let config_missing = config::config_path().map(|p| !p.exists()).unwrap_or(true);
@@ -253,8 +276,10 @@ fn main() -> Result<()> {
         }
 
         Some(
-            cmd @ ("--toggle" | "--next" | "--prev" | "--vol+" | "--vol-" | "--status"
-            | "--quit-daemon" | "--playlists" | "--devices"),
+            cmd @ ("--toggle" | "--play-pause" | "--pause" | "--next" | "--prev" | "--vol+"
+            | "--vol-" | "--quit-daemon" | "--playlists" | "--devices" | "--loop-a"
+            | "--loop-b" | "--loop-clear" | "--speed-up" | "--speed-down" | "--speed-reset"
+            | "--queue-clear" | "--queue-save"),
         ) => {
             let c = cmd.trim_start_matches('-');
             Some(if c == "quit-daemon" {
@@ -262,6 +287,32 @@ fn main() -> Result<()> {
             } else {
                 c.into()
             })
+        }
+        Some(cmd @ ("--status" | "--now-playing")) => {
+            let c = cmd.trim_start_matches('-');
+            if args.get(2).map(String::as_str) == Some("--json") {
+                Some(format!("{c} --json"))
+            } else {
+                Some(c.into())
+            }
+        }
+        Some("--seek") => {
+            let arg = args
+                .get(2)
+                .ok_or_else(|| anyhow::anyhow!("Usage: isi-music --seek <ms|+ms|-ms>"))?;
+            Some(format!("seek {arg}"))
+        }
+        Some("--volume") => {
+            let arg = args
+                .get(2)
+                .ok_or_else(|| anyhow::anyhow!("Usage: isi-music --volume <0-100|+n|-n>"))?;
+            Some(format!("volume {arg}"))
+        }
+        Some("--speed") => {
+            let arg = args
+                .get(2)
+                .ok_or_else(|| anyhow::anyhow!("Usage: isi-music --speed <0.5-2.0>"))?;
+            Some(format!("speed {arg}"))
         }
         Some("--device") => {
             let name = args
@@ -279,12 +330,10 @@ fn main() -> Result<()> {
                 Some("ls".into())
             }
         }
-        Some("--play") => {
-            let uri = args
-                .get(2)
-                .ok_or_else(|| anyhow::anyhow!("Usage: isi-music --play <ID|name>"))?;
-            Some(format!("play {uri}"))
-        }
+        Some("--play") => match args.get(2) {
+            Some(uri) => Some(format!("play {uri}")),
+            None => Some("play".into()),
+        },
         Some("--liked") => {
             if args.get(2).is_some() && args.get(2) == Some(&"--limit".to_string()) {
                 let limit = args
@@ -375,7 +424,8 @@ fn main() -> Result<()> {
         }
     }
 
-    if cfg.spotify_enabled()
+    if !first_run
+        && cfg.spotify_enabled()
         && config::load_refresh_token().is_none()
         && config::load_streaming_refresh_token().is_none()
         && io::stdin().is_terminal()
@@ -405,6 +455,7 @@ fn main() -> Result<()> {
     // Streaming auth before the TUI takes over: the browser-OAuth path prints
     // a URL the user must click, which must land on the normal screen buffer.
     if cfg.spotify_enabled()
+        && !cfg.soloist_backend()
         && (config::load_refresh_token().is_some()
             || config::load_streaming_refresh_token().is_some())
         && let Err(e) = tokio::runtime::Builder::new_current_thread()
@@ -414,6 +465,12 @@ fn main() -> Result<()> {
     {
         eprintln!("Spotify streaming authentication failed: {e:#}");
         eprintln!("Local playback remains available; run `isi-music setup-spotify` to retry.");
+    }
+
+    redirect_stderr_to_cache();
+    if io::stdout().is_terminal() {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
     }
 
     tokio::runtime::Builder::new_multi_thread()
@@ -453,7 +510,11 @@ fn main() -> Result<()> {
                 keybinds::KeybindsWatcher::disabled()
             };
             #[cfg(feature = "album-art")]
-            let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+            let picker = if terminal_responds_to_queries() {
+                Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks())
+            } else {
+                Picker::halfblocks()
+            };
 
             enable_raw_mode()?;
             let mut stdout = io::stdout();

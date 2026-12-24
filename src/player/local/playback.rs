@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
-use tracing::{info, warn};
+use tracing::warn;
 
 use super::LocalPlayer;
 use super::decoder::LocalDecoder;
@@ -126,6 +126,7 @@ impl LocalPlayer {
             self.sink.append(decoder);
         }
         self.sink.play();
+        self.sink.set_speed(self.speed);
 
         if record_history
             && self.shuffle
@@ -139,8 +140,6 @@ impl LocalPlayer {
         self.temp_queue.clear();
         self.playing_queued = None;
         self.is_playing = true;
-        self.load_guard = Some(Instant::now());
-
         self.spawn_waveform_loader(path);
 
         let _ = self.event_tx.send(PlayerNotification::Playing);
@@ -190,14 +189,13 @@ impl LocalPlayer {
             self.sink.append(decoder);
         }
         self.sink.play();
+        self.sink.set_speed(self.speed);
 
         self.current_idx = None;
         self.temp_playing = Some(temp_idx);
         self.playing_context = None;
         self.playing_context_pos = None;
         self.is_playing = true;
-        self.load_guard = Some(Instant::now());
-
         self.spawn_waveform_loader(path);
 
         let _ = self.event_tx.send(PlayerNotification::Playing);
@@ -227,40 +225,7 @@ impl LocalPlayer {
         let _ = self.event_tx.send(PlayerNotification::TrackUnavailable);
     }
 
-    pub(super) fn seek_by_reload(&mut self, position_ms: u32) {
-        let pos = std::time::Duration::from_millis(position_ms as u64);
-        self.is_seeking.store(true, Ordering::SeqCst);
-        self.load_guard = Some(Instant::now());
-        if let Ok(mut d) = self.seek_deadline.lock() {
-            *d = Some(Instant::now() + std::time::Duration::from_millis(500));
-        }
-        match self.sink.try_seek(pos) {
-            Ok(()) => info!("Seeked to {}ms", position_ms),
-            Err(e) => {
-                warn!("Seek failed: {:?}", e);
-                self.is_seeking.store(false, Ordering::SeqCst);
-                self.load_guard = None;
-                if let Ok(mut d) = self.seek_deadline.lock() {
-                    *d = None;
-                }
-            }
-        }
-    }
-
     pub(super) fn poll_sink(&mut self) {
-        if self.is_seeking.load(Ordering::SeqCst) {
-            let ready = if let Ok(d) = self.seek_deadline.lock() {
-                d.map(|deadline| Instant::now() >= deadline).unwrap_or(true)
-            } else {
-                true
-            };
-            if !ready {
-                return;
-            }
-            self.is_seeking.store(false, Ordering::SeqCst);
-            return;
-        }
-
         if let Ok(mut d) = self.duration_measured.lock()
             && let Some(dur) = d.take()
         {
@@ -275,13 +240,6 @@ impl LocalPlayer {
             }
         }
 
-        if let Some(t) = self.load_guard {
-            if t.elapsed().as_millis() < 500 {
-                return;
-            }
-            self.load_guard = None;
-        }
-
         if self.is_playing && self.sink.empty() {
             self.is_playing = false;
             let _ = self.event_tx.send(PlayerNotification::TrackEnded);
@@ -290,5 +248,129 @@ impl LocalPlayer {
 
     pub fn waveform(&self) -> Option<Vec<u8>> {
         self.waveform.lock().ok().and_then(|w| w.clone())
+    }
+}
+
+#[cfg(test)]
+mod e2e_validation {
+    use super::super::LocalPlayer;
+    use super::super::track::LocalTrack;
+    use crate::player::PlayerNotification;
+
+    fn write_test_wav(path: &std::path::Path) {
+        let sample_rate = 44100u32;
+        let secs = 2u32;
+        let n = sample_rate * secs;
+        let mut data = Vec::with_capacity(44 + n as usize * 2);
+        data.extend_from_slice(b"RIFF");
+        data.extend_from_slice(&(36 + n * 2).to_le_bytes());
+        data.extend_from_slice(b"WAVEfmt ");
+        data.extend_from_slice(&16u32.to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&sample_rate.to_le_bytes());
+        data.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        data.extend_from_slice(&2u16.to_le_bytes());
+        data.extend_from_slice(&16u16.to_le_bytes());
+        data.extend_from_slice(b"data");
+        data.extend_from_slice(&(n * 2).to_le_bytes());
+        for i in 0..n {
+            let t = i as f32 / sample_rate as f32;
+            let v = (16000.0 * (2.0 * std::f32::consts::PI * 440.0 * t).sin()) as i16;
+            data.extend_from_slice(&v.to_le_bytes());
+        }
+        std::fs::write(path, data).unwrap();
+    }
+
+    fn wav_track() -> (tempfile::TempDir, LocalTrack) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tone.wav");
+        write_test_wav(&path);
+        let track = LocalTrack {
+            uri: format!("file://{}", path.display()),
+            path,
+            name: "Tone".to_string(),
+            artist: String::new(),
+            album: String::new(),
+            duration_ms: 2000,
+            cover_path: None,
+        };
+        (dir, track)
+    }
+
+    fn make_player() -> Option<(tempfile::TempDir, LocalPlayer)> {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("e2e.db");
+        LocalPlayer::new(0, db.to_str().unwrap())
+            .ok()
+            .map(|p| (dir, p))
+    }
+
+    fn drain(p: &mut LocalPlayer, ms: u64) -> Vec<PlayerNotification> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let mut out = Vec::new();
+        while std::time::Instant::now() < deadline {
+            p.poll_sink();
+            while let Ok(ev) = p.event_rx.try_recv() {
+                out.push(ev);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        out
+    }
+
+    #[test]
+    fn natural_end_fires_track_ended_once() {
+        let Some((_db_dir, mut p)) = make_player() else {
+            eprintln!("no audio device; skipping");
+            return;
+        };
+        let (_wav_dir, track) = wav_track();
+        p.queue.push(track);
+        assert!(p.try_load_track(0));
+        let events = drain(&mut p, 5000);
+        let ends = events
+            .iter()
+            .filter(|e| matches!(e, PlayerNotification::TrackEnded))
+            .count();
+        assert_eq!(ends, 1, "expected exactly one TrackEnded, got {ends}");
+    }
+
+    #[test]
+    fn no_spurious_track_ended_during_playback() {
+        let Some((_db_dir, mut p)) = make_player() else {
+            eprintln!("no audio device; skipping");
+            return;
+        };
+        let (_wav_dir, track) = wav_track();
+        p.queue.push(track);
+        assert!(p.try_load_track(0));
+        let events = drain(&mut p, 1200);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, PlayerNotification::TrackEnded)),
+            "spurious TrackEnded in first 1.2s of a 2s track"
+        );
+    }
+
+    #[test]
+    fn seek_near_end_still_ends_cleanly() {
+        let Some((_db_dir, mut p)) = make_player() else {
+            eprintln!("no audio device; skipping");
+            return;
+        };
+        let (_wav_dir, track) = wav_track();
+        p.queue.push(track);
+        assert!(p.try_load_track(0));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let _ = p.sink.try_seek(std::time::Duration::from_millis(1800));
+        let events = drain(&mut p, 4000);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, PlayerNotification::TrackEnded)),
+            "TrackEnded missing after seek near end"
+        );
     }
 }

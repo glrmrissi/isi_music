@@ -32,6 +32,17 @@ impl AudioPlayer for NativePlayer {
             self.user_queue.remove(index);
         }
     }
+    fn move_in_user_queue(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.user_queue.len() || to >= self.user_queue.len() || from == to {
+            return false;
+        }
+        let item = self.user_queue.remove(from);
+        self.user_queue.insert(to, item);
+        true
+    }
+    fn clear_user_queue(&mut self) {
+        self.user_queue.clear();
+    }
     fn take_playing_queued(&mut self) -> Option<QueuedTrack> {
         self.playing_queued.take()
     }

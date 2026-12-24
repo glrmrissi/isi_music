@@ -32,6 +32,32 @@ fn lerp_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
     (lerp(a.0, b.0), lerp(a.1, b.1), lerp(a.2, b.2))
 }
 
+pub(crate) fn progress_bar_bounds(pb: &PlaybackState, area: Rect) -> (u16, u16, usize) {
+    use unicode_width::UnicodeWidthStr;
+    let cur_str = fmt_duration(pb.progress_ms);
+    let dur_str = fmt_duration(pb.duration_ms);
+    let shuffle_label = if pb.shuffle { " Shuf" } else { "" };
+    let speed_label = if (pb.speed - 1.0).abs() > 0.01 {
+        format!(" {:.1}x", pb.speed)
+    } else {
+        String::new()
+    };
+    let loop_label = match (pb.loop_a_ms, pb.loop_b_ms) {
+        (Some(_), Some(_)) => " A-B",
+        (Some(_), None) => " A-",
+        _ => "",
+    };
+    let badge_width = shuffle_label.width() + speed_label.width() + loop_label.width();
+    let left_prefix_w = cur_str.width() + 1;
+    let right_suffix_w = 1 + dur_str.width() + badge_width;
+    let bar_w = (area.width as usize).saturating_sub(left_prefix_w + right_suffix_w);
+    let total_w = (left_prefix_w + bar_w + right_suffix_w) as u16;
+    let pad_left = area.width.saturating_sub(total_w) / 2;
+    let bar_start = area.x + pad_left + left_prefix_w as u16;
+    let bar_end = bar_start + bar_w as u16;
+    (bar_start, bar_end, bar_w)
+}
+
 impl Ui {
     pub fn render_progress(&self, frame: &mut Frame, pb: &PlaybackState, area: Rect) {
         let ratio = if pb.duration_ms > 0 {
@@ -40,8 +66,17 @@ impl Ui {
             0.0
         };
         let shuffle_label = if pb.shuffle { " Shuf" } else { "" };
-        let shuffle_display_width = unicode_width::UnicodeWidthStr::width(shuffle_label);
-        let width = area.width.saturating_sub(14 + shuffle_display_width as u16) as usize;
+        let speed_label = if (pb.speed - 1.0).abs() > 0.01 {
+            format!(" {:.1}x", pb.speed)
+        } else {
+            String::new()
+        };
+        let loop_label = match (pb.loop_a_ms, pb.loop_b_ms) {
+            (Some(_), Some(_)) => " A-B",
+            (Some(_), None) => " A-",
+            _ => "",
+        };
+        let (_, _, width) = progress_bar_bounds(pb, area);
         let filled = (width as f64 * ratio) as usize;
 
         const WAVEFORM_BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
@@ -116,6 +151,18 @@ impl Ui {
             line_spans.push(Span::styled(
                 shuffle_label,
                 Style::default().fg(self.theme.accent_color),
+            ));
+        }
+        if !speed_label.is_empty() {
+            line_spans.push(Span::styled(
+                speed_label,
+                Style::default().fg(self.theme.accent_color),
+            ));
+        }
+        if !loop_label.is_empty() {
+            line_spans.push(Span::styled(
+                loop_label,
+                Style::default().fg(self.theme.primary),
             ));
         }
 
@@ -303,16 +350,21 @@ impl Ui {
     pub fn render_queue(&self, frame: &mut Frame, state: &mut UiState, area: Rect) {
         let focused = state.focus == Focus::Queue;
 
+        let footer = if focused && !state.queue_items.is_empty() {
+            format!(" {} tracks · K/J Del X S ", state.queue_items.len())
+        } else {
+            format!(" {} tracks ", state.queue_items.len())
+        };
         let block = self
             .build_panel_block(UiWidget::Queue, focused, "Queue")
             .title_bottom(Line::from(Span::styled(
-                format!(" {} tracks ", state.queue_items.len()),
+                footer,
                 Style::default().fg(self.theme.text_secondary),
             )));
 
         if state.queue_items.is_empty() {
             frame.render_widget(
-                Paragraph::new("  Queue empty — press [A] on a track to add")
+                Paragraph::new("  Queue empty — press [a] on a track to add")
                     .block(block)
                     .style(Style::default().fg(self.theme.text_secondary)),
                 area,

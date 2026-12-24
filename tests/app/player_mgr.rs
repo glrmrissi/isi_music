@@ -81,3 +81,52 @@ fn snapshot_is_none_without_player_or_pending() {
     let mut mgr = PlayerManager::new(50, String::new(), false, None);
     assert!(mgr.take_restore_snapshot(0).is_none());
 }
+
+#[test]
+fn flush_pending_queue_moves_matching_tracks_into_player() {
+    let mut mgr = PlayerManager::new(50, String::new(), false, None);
+    mgr.player = Some(Box::new(MockPlayer::with_queue(vec![])));
+    mgr.pending_queue = vec![
+        QueuedTrack {
+            uri: "spotify:track:s1".into(),
+            name: "Stream".into(),
+            artist: "A".into(),
+            album: String::new(),
+            duration_ms: 1000,
+            cover_path: None,
+        },
+        QueuedTrack {
+            uri: "file:///tmp/x.wav".into(),
+            name: "Local".into(),
+            artist: "B".into(),
+            album: String::new(),
+            duration_ms: 1000,
+            cover_path: None,
+        },
+    ];
+
+    mgr.flush_pending_queue(false);
+
+    let player = mgr.player.as_ref().expect("player");
+    assert_eq!(player.user_queue().len(), 1);
+    assert_eq!(player.user_queue()[0].uri, "spotify:track:s1");
+    assert_eq!(mgr.pending_queue.len(), 1);
+    assert_eq!(mgr.pending_queue[0].uri, "file:///tmp/x.wav");
+}
+
+#[test]
+fn flush_pending_queue_without_player_keeps_items() {
+    let mut mgr = PlayerManager::new(50, String::new(), false, None);
+    mgr.pending_queue = vec![QueuedTrack {
+        uri: "spotify:track:s1".into(),
+        name: "Stream".into(),
+        artist: "A".into(),
+        album: String::new(),
+        duration_ms: 1000,
+        cover_path: None,
+    }];
+
+    mgr.flush_pending_queue(false);
+
+    assert_eq!(mgr.pending_queue.len(), 1);
+}

@@ -51,6 +51,16 @@ pub enum Action {
     JumpToArtistAlbum,
     SearchNextMatch,
     SearchPrevMatch,
+    LoopSetA,
+    LoopSetB,
+    LoopClear,
+    SpeedDown,
+    SpeedUp,
+    SpeedReset,
+    QueueMoveUp,
+    QueueMoveDown,
+    QueueClear,
+    QueueSave,
 }
 
 impl Action {
@@ -108,6 +118,16 @@ impl Action {
             ("jump_to_artist_album", &["g"], JumpToArtistAlbum),
             ("search_next_match", &[";"], SearchNextMatch),
             ("search_prev_match", &[","], SearchPrevMatch),
+            ("loop_set_a", &["["], LoopSetA),
+            ("loop_set_b", &["]"], LoopSetB),
+            ("loop_clear", &["\\"], LoopClear),
+            ("speed_down", &["alt+-"], SpeedDown),
+            ("speed_up", &["alt+="], SpeedUp),
+            ("speed_reset", &["alt+0"], SpeedReset),
+            ("queue_move_up", &["K"], QueueMoveUp),
+            ("queue_move_down", &["J"], QueueMoveDown),
+            ("queue_clear", &["X"], QueueClear),
+            ("queue_save", &["S"], QueueSave),
         ]
     }
 }

@@ -3,6 +3,7 @@ mod local_tree;
 mod lyrics;
 mod overlays;
 mod playback;
+pub(crate) use playback::progress_bar_bounds;
 mod search_panels;
 mod tracks;
 mod visualizer;

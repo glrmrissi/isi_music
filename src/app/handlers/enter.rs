@@ -235,7 +235,21 @@ impl App {
                         .map(|p| p.user_queue().len())
                         .unwrap_or(0);
                     let is_active = idx < active_len;
+                    let parked_len = self
+                        .player_mgr
+                        .parked_player
+                        .as_ref()
+                        .map(|p| p.user_queue().len())
+                        .unwrap_or(0);
+                    let in_pending_range = !is_active && idx - active_len >= parked_len;
                     let queue_idx = if is_active { idx } else { idx - active_len };
+
+                    if in_pending_range {
+                        self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                            "Queued track is waiting for its player to start".to_string(),
+                        ));
+                        return;
+                    }
 
                     let played = if is_active {
                         self.player_mgr

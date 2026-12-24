@@ -63,7 +63,11 @@ pub async fn send_command(cmd: &str) -> Result<String> {
 async fn connect() -> Result<tokio::net::UnixStream> {
     tokio::net::UnixStream::connect(socket_path())
         .await
-        .map_err(|_| anyhow::anyhow!("Daemon not running — start with: isi-music --daemon"))
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "isi-music is not running (open the TUI or start with: isi-music --daemon)"
+            )
+        })
 }
 
 #[cfg(windows)]
@@ -80,7 +84,7 @@ async fn connect() -> Result<tokio::net::windows::named_pipe::NamedPipeClient> {
             }
             Err(_) => {
                 return Err(anyhow::anyhow!(
-                    "Daemon not running — start with: isi-music --daemon"
+                    "isi-music is not running (open the TUI or start with: isi-music --daemon)"
                 ));
             }
         }

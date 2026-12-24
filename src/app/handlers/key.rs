@@ -432,9 +432,20 @@ impl App {
                             }
                         }
                         SettingsSection::Account => {
-                            let spotify_offset = if panel.config.spotify_enabled() { 0 } else { 1 };
+                            let spotify_offset = if panel.config.spotify_enabled() { 0 } else { 2 };
                             let idx = panel.selected_item + spotify_offset;
-                            if idx == 3 {
+                            if idx == 1 {
+                                let next = if panel.config.soloist_backend() {
+                                    "librespot"
+                                } else {
+                                    "soloist"
+                                };
+                                panel.config.spotify.backend = Some(next.to_string());
+                                panel.save_config();
+                                self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
+                                    "Streaming backend set to {next} (restart to apply)"
+                                )));
+                            } else if idx == 4 {
                                 let v = !panel.config.discord.enabled.unwrap_or(false);
                                 panel.config.discord.enabled = Some(v);
                                 panel.save_config();

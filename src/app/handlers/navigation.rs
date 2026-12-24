@@ -222,6 +222,7 @@ impl App {
         // Not in current view — try to load the source context
         if is_local {
             // Switch to Local Files and try there
+            self.state.search_results = None;
             self.state.active_content = crate::ui::ActiveContent::LocalFiles;
             self.state.active_playlist_uri = Some("local_files".to_string());
             self.state.active_playlist_id = Some("local_files".to_string());

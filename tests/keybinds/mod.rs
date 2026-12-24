@@ -17,7 +17,7 @@ fn defaults_contains_all_actions() {
 fn defaults_no_duplicate_key_combos() {
     let k = Keybinds::defaults();
     let lookup: &HashMap<KeyCombo, Action> = &k.action_for;
-    assert_eq!(lookup.len(), 55);
+    assert_eq!(lookup.len(), 65);
 }
 
 #[test]
@@ -336,7 +336,7 @@ fn format_help_text_key_strings() {
 #[test]
 fn action_variants_count() {
     let count = Action::all().len();
-    assert_eq!(count, 51, "Action::all() should have 51 entries");
+    assert_eq!(count, 61, "Action::all() should have 61 entries");
 }
 
 #[test]
@@ -362,10 +362,10 @@ fn parse_key_combo_alt_uppercase_shift_arrow() {
 #[test]
 fn keybinds_toml_output_sections() {
     let output = KeybindsTomlOutput::from_defaults();
-    assert_eq!(output.playback.len(), 13);
+    assert_eq!(output.playback.len(), 19);
     assert_eq!(output.navigation.len(), 17);
     assert_eq!(output.modes.len(), 12);
-    assert_eq!(output.actions.len(), 9);
+    assert_eq!(output.actions.len(), 13);
 }
 
 #[test]

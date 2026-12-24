@@ -222,9 +222,13 @@ impl App {
 
         self.player_mgr.band_energies = player.band_energies();
         self.player_mgr.local_active = matches!(kind, PlayerBuildKind::Local);
+        self.state.playback.speed = player.speed();
         self.player_mgr.player = Some(player);
         self.player_mgr.last_failed_player_attempt = None;
         self.player_mgr.last_failed_local_attempt = None;
+        self.player_mgr
+            .flush_pending_queue(self.player_mgr.local_active);
+        self.sync_queue_display();
 
         if matches!(kind, PlayerBuildKind::Reconnect) {
             self.state.status_msg = Some(crate::ui::StatusMsg::info("Reconnected!".to_string()));
@@ -382,7 +386,10 @@ impl App {
     }
 
     pub(crate) fn kick_playback_sync(&mut self) {
-        if self.player_mgr.player.is_some() || self.player_mgr.playback_sync_pending {
+        if self.player_mgr.player.is_some()
+            || self.player_mgr.playback_sync_pending
+            || self.player_mgr.pending_player_build.is_some()
+        {
             return;
         }
         self.player_mgr.playback_sync_pending = true;

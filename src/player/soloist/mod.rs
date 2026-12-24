@@ -13,6 +13,7 @@ use crate::player::{PlayerNotification, QueuedTrack, RepeatMode};
 use crate::spotify::RepeatState;
 use crate::spotify::{SpotifyClient, TrackSummary};
 use crate::ui::PlaybackState;
+use crate::utils::lock::lock_or_recover;
 
 use process::SoloistProcess;
 
@@ -248,16 +249,24 @@ pub struct SoloistPlayer {
 impl SoloistPlayer {
     pub async fn new(spotify: Arc<SpotifyClient>, device_name: &str) -> Result<Self> {
         let outcome = binary::ensure_binary(&spotify.http).await?;
-        if let Ok(key) = std::env::var("SOLOIST_API_KEY")
-            && !key.trim().is_empty()
-        {
-            process::store_api_key(key.trim()).await?;
-        }
         let path = match outcome {
             binary::EnsureOutcome::Ready(p)
             | binary::EnsureOutcome::Refreshed(p)
             | binary::EnsureOutcome::ReadyOffline(p) => p,
         };
+        Self::new_with_binary(spotify, device_name, path).await
+    }
+
+    pub async fn new_with_binary(
+        spotify: Arc<SpotifyClient>,
+        device_name: &str,
+        path: PathBuf,
+    ) -> Result<Self> {
+        if let Ok(key) = std::env::var("SOLOIST_API_KEY")
+            && !key.trim().is_empty()
+        {
+            process::store_api_key(key.trim()).await?;
+        }
         let proc = SoloistProcess::spawn(&path, device_name).await?;
         let (ws_tx, ws_rx) = ws::connect(proc.ws_port).await?;
 
@@ -279,18 +288,18 @@ impl SoloistPlayer {
         }
 
         for _ in 0..50 {
-            if state.lock().unwrap().logged_in {
+            if lock_or_recover(&state).logged_in {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
-        if !state.lock().unwrap().logged_in {
+        if !lock_or_recover(&state).logged_in {
             warn!("soloist not logged in after 5s; pairing may be required");
             let state2 = Arc::clone(&state);
             let event_tx2 = event_tx.clone();
             tokio::spawn(async move {
                 loop {
-                    if state2.lock().unwrap().logged_in {
+                    if lock_or_recover(&state2).logged_in {
                         break;
                     }
                     let _ = event_tx2.send(PlayerNotification::PairingRequired);
@@ -329,13 +338,13 @@ impl SoloistPlayer {
             match ty {
                 "playback_state" => {
                     if let Some(uri) = dig_str(&evt, &["item", "uri"]) {
-                        let mut st = state.lock().unwrap();
+                        let mut st = lock_or_recover(&state);
                         if st.pending_filters(uri) {
                             continue;
                         }
                     }
                     let (track_changed, became_playing, became_paused, ended, boot_pause) = {
-                        let mut st = state.lock().unwrap();
+                        let mut st = lock_or_recover(&state);
                         let was_playing = st.status == "playing";
                         let had_item = !st.item_uri.is_empty();
                         let prev_uri = st.item_uri.clone();
@@ -377,12 +386,12 @@ impl SoloistPlayer {
                 }
                 "track_changed" => {
                     if let Some(uri) = dig_str(&evt, &["item", "uri"]) {
-                        let mut st = state.lock().unwrap();
+                        let mut st = lock_or_recover(&state);
                         if st.pending_filters(uri) {
                             continue;
                         }
                     }
-                    let mut st = state.lock().unwrap();
+                    let mut st = lock_or_recover(&state);
                     let prev_uri = st.item_uri.clone();
                     if let Some(item) = evt.get("item")
                         && let Some(uri) = item.get("uri").and_then(|u| u.as_str())
@@ -403,7 +412,7 @@ impl SoloistPlayer {
                     }
                 }
                 "playback_changed" => {
-                    let mut st = state.lock().unwrap();
+                    let mut st = lock_or_recover(&state);
                     let was_active = st.status == "playing" || st.status == "buffering";
                     if let Some(status) = evt.get("status").and_then(|s| s.as_str()) {
                         st.status = status.to_string();
@@ -420,7 +429,8 @@ impl SoloistPlayer {
                     }
                 }
                 "position_sync" => {
-                    if let Ok(mut st) = state.lock() {
+                    let (became_playing, became_paused) = {
+                        let mut st = lock_or_recover(&state);
                         if st.pending_position_blocked() {
                             continue;
                         }
@@ -433,13 +443,24 @@ impl SoloistPlayer {
                                 .map(|d| d.as_millis() as u64)
                                 .unwrap_or(0);
                         }
+                        let mut became_playing = false;
+                        let mut became_paused = false;
                         if let Some(speed) = dig_f64(&evt, &["position", "speed"]) {
                             if speed >= 1.0 && st.status != "playing" {
                                 st.status = "playing".to_string();
+                                became_playing = true;
                             } else if speed == 0.0 && st.status == "playing" {
                                 st.status = "paused".to_string();
+                                became_paused = true;
                             }
                         }
+                        (became_playing, became_paused)
+                    };
+                    if became_playing {
+                        let _ = event_tx.send(PlayerNotification::Playing);
+                    }
+                    if became_paused {
+                        let _ = event_tx.send(PlayerNotification::Paused);
                     }
                 }
                 "volume_changed" => {
@@ -514,7 +535,7 @@ impl SoloistPlayer {
 
     fn play_uris_via_api(&self, uris: Vec<String>, start_index: usize) {
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = lock_or_recover(&self.state);
             st.boot_pause_pending = false;
             if let Some(target) = uris.get(start_index) {
                 st.pending_target = Some((target.clone(), std::time::Instant::now()));
@@ -539,7 +560,7 @@ impl SoloistPlayer {
                 device_name: &str,
                 cache: &Arc<Mutex<Option<String>>>,
             ) -> Option<String> {
-                if let Some(id) = cache.lock().unwrap().clone() {
+                if let Some(id) = lock_or_recover(cache).clone() {
                     return Some(id);
                 }
                 let mut found = None;
@@ -553,7 +574,7 @@ impl SoloistPlayer {
                     }
                 }
                 if let Some(id) = &found {
-                    *cache.lock().unwrap() = Some(id.clone());
+                    *lock_or_recover(cache) = Some(id.clone());
                 }
                 found
             }
@@ -584,7 +605,7 @@ impl SoloistPlayer {
                     Ok(r) => {
                         let code = r.status().as_u16();
                         if attempt == 0 && (code == 404 || code == 403) {
-                            *device_id_cache.lock().unwrap() = None;
+                            *lock_or_recover(&device_id_cache) = None;
                             continue;
                         }
                         warn!("soloist: play request failed with {}", r.status());
@@ -620,7 +641,7 @@ impl SoloistPlayer {
 impl crate::player::AudioPlayer for SoloistPlayer {
     fn set_queue(&mut self, uris: Vec<String>, start_index: usize) {
         let was_playing = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = lock_or_recover(&self.state);
             let playing = st.status == "playing";
             st.queue_uris = uris.clone();
             st.current_index = Some(start_index);
@@ -664,6 +685,19 @@ impl crate::player::AudioPlayer for SoloistPlayer {
         }
     }
 
+    fn move_in_user_queue(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.user_q.len() || to >= self.user_q.len() || from == to {
+            return false;
+        }
+        let item = self.user_q.remove(from);
+        self.user_q.insert(to, item);
+        true
+    }
+
+    fn clear_user_queue(&mut self) {
+        self.user_q.clear();
+    }
+
     fn take_playing_queued(&mut self) -> Option<QueuedTrack> {
         self.playing_queued.take()
     }
@@ -674,7 +708,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
         }
         let qt = self.user_q.remove(index);
         {
-            let mut st = self.state.lock().unwrap();
+            let mut st = lock_or_recover(&self.state);
             st.boot_pause_pending = false;
             st.pending_target = Some((qt.uri.clone(), std::time::Instant::now()));
         }
@@ -686,7 +720,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
     }
 
     fn play(&mut self) {
-        self.state.lock().unwrap().boot_pause_pending = false;
+        lock_or_recover(&self.state).boot_pause_pending = false;
         ws::simple(&self.ws, "play");
     }
 
@@ -699,7 +733,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
     }
 
     fn restore_queue_state(&mut self, uris: Vec<String>, start_index: usize) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = lock_or_recover(&self.state);
         st.queue_uris = uris;
         st.current_index = Some(start_index);
     }
@@ -728,7 +762,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
     }
 
     fn toggle(&mut self) {
-        let playing = self.state.lock().unwrap().status == "playing";
+        let playing = lock_or_recover(&self.state).status == "playing";
         if playing {
             self.pause();
         } else {
@@ -738,14 +772,14 @@ impl crate::player::AudioPlayer for SoloistPlayer {
 
     fn next(&mut self) -> bool {
         let has_next = {
-            let st = self.state.lock().unwrap();
+            let st = lock_or_recover(&self.state);
             match st.current_index {
                 Some(i) => i + 1 < st.queue_uris.len() || st.upcoming_len > 0,
                 None => st.upcoming_len > 0,
             }
         };
         if has_next {
-            let mut st = self.state.lock().unwrap();
+            let mut st = lock_or_recover(&self.state);
             st.boot_pause_pending = false;
             st.pending_target = None;
             drop(st);
@@ -755,7 +789,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
     }
 
     fn prev(&mut self) -> bool {
-        let mut st = self.state.lock().unwrap();
+        let mut st = lock_or_recover(&self.state);
         st.boot_pause_pending = false;
         st.pending_target = None;
         drop(st);
@@ -765,7 +799,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
 
     fn play_at(&mut self, index: usize) {
         let uris = {
-            let mut st = self.state.lock().unwrap();
+            let mut st = lock_or_recover(&self.state);
             if st.queue_uris.is_empty() || index >= st.queue_uris.len() {
                 return;
             }
@@ -782,19 +816,19 @@ impl crate::player::AudioPlayer for SoloistPlayer {
     }
 
     fn is_playing(&self) -> bool {
-        self.state.lock().unwrap().status == "playing"
+        lock_or_recover(&self.state).status == "playing"
     }
 
     fn volume(&self) -> u8 {
-        self.state.lock().unwrap().volume
+        lock_or_recover(&self.state).volume
     }
 
     fn shuffle(&self) -> bool {
-        self.state.lock().unwrap().shuffle
+        lock_or_recover(&self.state).shuffle
     }
 
     fn repeat(&self) -> RepeatMode {
-        match self.state.lock().unwrap().repeat {
+        match lock_or_recover(&self.state).repeat {
             RepeatState::Off => RepeatMode::Off,
             RepeatState::Context => RepeatMode::Queue,
             RepeatState::Track => RepeatMode::Track,
@@ -802,11 +836,11 @@ impl crate::player::AudioPlayer for SoloistPlayer {
     }
 
     fn current_index(&self) -> Option<usize> {
-        self.state.lock().unwrap().current_index
+        lock_or_recover(&self.state).current_index
     }
 
     fn current_track_summary(&self) -> Option<TrackSummary> {
-        let st = self.state.lock().unwrap().clone();
+        let st = lock_or_recover(&self.state).clone();
         if st.item_uri.is_empty() {
             return None;
         }
@@ -851,7 +885,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
             m.insert("enabled".into(), v.into());
             m
         }
-        let cur = self.state.lock().unwrap().repeat;
+        let cur = lock_or_recover(&self.state).repeat;
         match cur {
             RepeatState::Off => {
                 ws::send(&self.ws, "set_repeat_track", enabled(false));
@@ -877,7 +911,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
     }
 
     fn snapshot_queue(&self) -> (Vec<String>, Option<usize>) {
-        let st = self.state.lock().unwrap();
+        let st = lock_or_recover(&self.state);
         (st.queue_uris.clone(), st.current_index)
     }
 
@@ -886,7 +920,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
     }
 
     fn current_playback_state(&self) -> Option<PlaybackState> {
-        let st = self.state.lock().unwrap().clone();
+        let st = lock_or_recover(&self.state).clone();
         if st.item_uri.is_empty() {
             return None;
         }
@@ -910,6 +944,7 @@ impl crate::player::AudioPlayer for SoloistPlayer {
             lyrics_loading: false,
             waveform: None,
             context_uri: st.context_uri,
+            ..PlaybackState::default()
         })
     }
 }
@@ -996,5 +1031,40 @@ mod tests {
         let mut st = state();
         assert!(!st.pending_filters("spotify:track:anything"));
         assert!(!st.pending_position_blocked());
+    }
+
+    #[tokio::test]
+    async fn position_sync_emits_playing_and_paused() {
+        let st = Arc::new(Mutex::new(state()));
+        let (ws_tx, _ws_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (evt_tx, evt_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (notif_tx, mut notif_rx) = tokio::sync::mpsc::unbounded_channel();
+        let st_task = Arc::clone(&st);
+        let handle = tokio::spawn(async move {
+            SoloistPlayer::event_loop(evt_rx, st_task, notif_tx, ws_tx).await;
+        });
+
+        let _ = evt_tx.send(serde_json::json!({
+            "type": "position_sync",
+            "position": { "position_ms": 1000, "speed": 1.0 }
+        }));
+        let first = tokio::time::timeout(Duration::from_secs(2), notif_rx.recv())
+            .await
+            .expect("timeout waiting for Playing")
+            .expect("channel closed");
+        assert!(matches!(first, PlayerNotification::Playing));
+
+        let _ = evt_tx.send(serde_json::json!({
+            "type": "position_sync",
+            "position": { "position_ms": 2000, "speed": 0.0 }
+        }));
+        let second = tokio::time::timeout(Duration::from_secs(2), notif_rx.recv())
+            .await
+            .expect("timeout waiting for Paused")
+            .expect("channel closed");
+        assert!(matches!(second, PlayerNotification::Paused));
+
+        drop(evt_tx);
+        let _ = handle.await;
     }
 }

@@ -20,6 +20,9 @@ pub struct PlaybackState {
     pub lyrics_loading: bool,
     pub waveform: Option<Vec<u8>>,
     pub context_uri: Option<String>,
+    pub speed: f32,
+    pub loop_a_ms: Option<u64>,
+    pub loop_b_ms: Option<u64>,
 }
 
 impl Default for PlaybackState {
@@ -43,6 +46,9 @@ impl Default for PlaybackState {
             lyrics_loading: false,
             waveform: None,
             context_uri: None,
+            speed: 1.0,
+            loop_a_ms: None,
+            loop_b_ms: None,
         }
     }
 }
@@ -55,6 +61,9 @@ impl PlaybackState {
         let radio_mode = self.radio_mode;
         let art_url = self.art_url.clone();
         let waveform = self.waveform.take();
+        let speed = self.speed;
+        let loop_a_ms = self.loop_a_ms;
+        let loop_b_ms = self.loop_b_ms;
 
         *self = from_api;
 
@@ -66,6 +75,9 @@ impl PlaybackState {
             self.art_url = art_url;
         }
         self.waveform = waveform;
+        self.speed = speed;
+        self.loop_a_ms = loop_a_ms;
+        self.loop_b_ms = loop_b_ms;
     }
 }
 

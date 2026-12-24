@@ -12,11 +12,10 @@ pub(super) async fn configure_spotify(cfg: &mut AppConfig) -> anyhow::Result<()>
     println!();
     println!(
         "  {}",
-        style("A custom Client ID is used for Spotify Web API requests.").dim()
-    );
-    println!(
-        "  {}",
-        style("The built-in client is reserved for librespot streaming.").dim()
+        style(
+            "A custom Client ID is used for Spotify Web API requests (library, search, playlists)."
+        )
+        .dim()
     );
     println!();
     println!(
@@ -97,18 +96,38 @@ pub(super) async fn configure_spotify(cfg: &mut AppConfig) -> anyhow::Result<()>
                 }
             }
         }
-        println!();
-        println!(
-            "  {}",
-            style("One-time pairing: on first run, select the 'isi-music' device").dim()
-        );
-        println!(
-            "  {}",
-            style("in the Spotify app on the same network.").dim()
-        );
+        if !crate::player::soloist::process::soloist_process_running() {
+            let pair_now = Confirm::with_theme(&dialog_theme())
+                .with_prompt("Pair the device now? (select 'isi-music' in the Spotify app)")
+                .default(false)
+                .interact()?;
+            if pair_now {
+                if let Err(e) = crate::player::soloist::process::run_pair_mode().await {
+                    println!("  {}  Pairing not completed: {e:#}", style("!").yellow());
+                    println!(
+                        "  {}",
+                        style("Run 'isi-music setup-soloist' later to pair.").dim()
+                    );
+                }
+            } else {
+                println!(
+                    "  {}",
+                    style("One-time pairing: on first run, select the 'isi-music' device").dim()
+                );
+                println!(
+                    "  {}",
+                    style("in the Spotify app on the same network.").dim()
+                );
+            }
+        }
         println!();
     } else {
         cfg.spotify.backend = Some("librespot".to_string());
+        println!(
+            "  {}",
+            style("The built-in client is used for librespot streaming.").dim()
+        );
+        println!();
     }
 
     let use_custom = Confirm::with_theme(&dialog_theme())
