@@ -22,6 +22,8 @@ impl App {
             .set_track_start(crate::app::metadata::unix_now());
 
         self.state.playback.progress_ms = 0;
+        self.state.playback.loop_a_ms = None;
+        self.state.playback.loop_b_ms = None;
         self.player_mgr.playing_started_at = None;
         self.player_mgr.progress_at_play_start = 0;
         self.state.playback.radio_mode = self.player_mgr.radio_mode;
@@ -140,7 +142,8 @@ impl App {
                     self.state.playback.cover_path = track.cover_path.clone();
                     self.state.playback.art_url = None;
                 } else {
-                    self.state.playback.art_url = track.cover_path.clone();
+                    self.state.playback.art_url =
+                        track.cover_path.clone().or_else(|| track.thumb_url.clone());
                     // Spotify tracks don't carry a local cover path; clear
                     // the previous track's cached cover so the SMTC/MPRIS
                     // thumbnail doesn't show a stale image until the new
@@ -190,9 +193,12 @@ impl App {
             &mut self.player_mgr.parked_player,
         );
         self.player_mgr.local_active = true;
+        self.player_mgr.flush_pending_queue(true);
+        self.sync_queue_display();
         if let Some(ref mut p) = self.player_mgr.player {
             p.set_visualizer_enabled(self.state.show_visualizer);
             self.player_mgr.band_energies = p.band_energies();
+            self.state.playback.speed = p.speed();
         }
     }
 
@@ -211,9 +217,12 @@ impl App {
             &mut self.player_mgr.parked_player,
         );
         self.player_mgr.local_active = false;
+        self.player_mgr.flush_pending_queue(false);
+        self.sync_queue_display();
         if let Some(ref mut p) = self.player_mgr.player {
             p.set_visualizer_enabled(self.state.show_visualizer);
             self.player_mgr.band_energies = p.band_energies();
+            self.state.playback.speed = p.speed();
         }
     }
 
@@ -245,6 +254,12 @@ impl App {
                 )
             }));
         }
+        items.extend(self.player_mgr.pending_queue.iter().map(|t| {
+            (
+                crate::app::metadata::sanitize_inline(&t.name).into_owned(),
+                crate::app::metadata::sanitize_inline(&t.artist).into_owned(),
+            )
+        }));
 
         self.state.queue_items = items;
     }
@@ -443,7 +458,9 @@ impl App {
         }
 
         if let Some((_, since)) = self.player_mgr.pending_player_build {
-            if since.elapsed() < std::time::Duration::from_secs(30) {
+            let downloading = crate::player::soloist::binary::DOWNLOAD_IN_PROGRESS
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if downloading || since.elapsed() < std::time::Duration::from_secs(30) {
                 return;
             }
             self.player_mgr.pending_player_build = None;
@@ -492,14 +509,13 @@ impl App {
         let gapless = self.audio.gapless;
         let tx = self.app_event_tx.clone();
         tokio::spawn(async move {
-            use crate::app::deferred::PlayerBuildError;
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(20),
-                crate::player::build_streaming_player(spotify, bitrate, gapless),
+            let result = crate::player::build_streaming_player_timed(
+                spotify,
+                bitrate,
+                gapless,
+                "Spotify reconnect timed out",
             )
-            .await
-            .map_err(|_| PlayerBuildError::Timeout("Spotify reconnect timed out".to_string()))
-            .and_then(|r| r.map_err(PlayerBuildError::from_anyhow));
+            .await;
             let _ = tx.send(crate::app::deferred::AppEvent::PlayerBuilt {
                 kind: crate::app::deferred::PlayerBuildKind::Reconnect,
                 result,

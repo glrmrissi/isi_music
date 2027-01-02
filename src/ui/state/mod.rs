@@ -141,6 +141,7 @@ pub enum ConfirmAction {
     ClearAllCache,
     DisconnectLastfm,
     RemoveFromPlaylist,
+    ClearQueue,
 }
 
 #[derive(Debug, Clone)]

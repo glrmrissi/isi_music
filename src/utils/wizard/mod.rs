@@ -127,7 +127,7 @@ async fn quick_start(term: &Term) -> Result<(AppConfig, Option<Theme>)> {
 async fn interactive_setup(term: &Term) -> Result<(AppConfig, Option<Theme>)> {
     let mut cfg = AppConfig::default();
 
-    header(term, "— Step 1 / 4 · Local Music");
+    header(term, "— Step 1 / 5 · Local Music");
 
     println!("  Where is your local music library?\n");
     println!(

@@ -1,6 +1,6 @@
 [package]
 name = "isi-music"
-version = "3.0.0"
+version = "3.0.1"
 edition = "2024"
 rust-version = "1.89"
 authors = ["Guilherme Rissi <guilhermerissi04112006@gmail.com>"]
@@ -106,7 +106,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # MPRIS2 D-Bus integration (Waybar, playerctl, media keys)
-mpris-server = { version = "0.8", optional = true }
+mpris-server = { version = "0.11", optional = true }
 
 # Discord Rich Presence
 discord-rich-presence = { version = "0.2", optional = true }

@@ -31,21 +31,31 @@ impl SoloistProcess {
 
         reap_orphaned_soloists(binary_path);
 
-        let stderr: std::process::Stdio = (|| {
-            let dir = dirs::cache_dir()?.join("isi-music");
-            std::fs::create_dir_all(&dir).ok()?;
-            let f = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(dir.join("soloist.stderr.log"))
-                .ok()?;
-            Some(std::process::Stdio::from(f))
-        })()
-        .unwrap_or(std::process::Stdio::null());
+        let stderr_path = dirs::cache_dir().map(|d| d.join("isi-music").join("soloist.stderr.log"));
+        let stderr_offset = stderr_path
+            .as_ref()
+            .and_then(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+            .unwrap_or(0);
+        let stderr: std::process::Stdio = stderr_path
+            .as_ref()
+            .and_then(|path| {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).ok()?;
+                }
+                let f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .ok()?;
+                Some(std::process::Stdio::from(f))
+            })
+            .unwrap_or(std::process::Stdio::null());
 
         let mut cmd = Command::new(binary_path);
         cmd.arg("-n")
             .arg(device_name)
+            .arg("--data-dir")
+            .arg(&data_dir)
             .arg("--ws")
             .arg("127.0.0.1:0")
             .arg("--initial-volume")
@@ -71,6 +81,12 @@ impl SoloistProcess {
                 let code = status.code().unwrap_or(-1);
                 if code == 10 {
                     bail!("soloist build expired (exit 10)");
+                }
+                if let Some(detail) = read_stderr_since(stderr_path.as_deref(), stderr_offset) {
+                    if detail.contains("API key setup is incomplete") {
+                        bail!("soloist API key not configured. Run: isi-music setup-soloist");
+                    }
+                    bail!("soloist exited during startup (code {code}): {detail}");
                 }
                 bail!("soloist exited during startup (code {code})");
             }
@@ -103,6 +119,20 @@ impl Drop for SoloistProcess {
     fn drop(&mut self) {
         let _ = self.child.start_kill();
     }
+}
+
+fn read_stderr_since(path: Option<&std::path::Path>, offset: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path?).ok()?;
+    f.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buf = Vec::new();
+    f.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    text.lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(str::to_string)
 }
 
 #[cfg(unix)]
@@ -146,7 +176,49 @@ fn reap_orphaned_soloists(binary_path: &std::path::Path) {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn matching_soloist_path(exe: &std::path::Path, target: &std::path::Path) -> bool {
+    let Ok(exe) = exe.canonicalize() else {
+        return false;
+    };
+    exe.to_string_lossy()
+        .eq_ignore_ascii_case(&target.to_string_lossy())
+}
+
+#[cfg(windows)]
+fn reap_orphaned_soloists(binary_path: &std::path::Path) {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let Ok(target) = binary_path.canonicalize() else {
+        return;
+    };
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+    );
+    let self_pid = Pid::from_u32(std::process::id());
+    for (pid, proc_info) in sys.processes() {
+        if *pid == self_pid {
+            continue;
+        }
+        let Some(exe) = proc_info.exe() else {
+            continue;
+        };
+        if !matching_soloist_path(exe, &target) {
+            continue;
+        }
+        let is_orphan = proc_info
+            .parent()
+            .is_none_or(|ppid| sys.process(ppid).is_none());
+        if is_orphan {
+            tracing::warn!("reaping orphaned soloist (pid {pid}) from a previous crashed session");
+            let _ = proc_info.kill();
+        }
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn reap_orphaned_soloists(_binary_path: &std::path::Path) {}
 
 pub async fn store_api_key(key: &str) -> Result<()> {
@@ -154,8 +226,11 @@ pub async fn store_api_key(key: &str) -> Result<()> {
     if !path.exists() {
         bail!("soloist binary not installed yet");
     }
+    let data_dir = binary::data_dir();
     let mut child = Command::new(&path)
         .arg("setup-api-key")
+        .arg("--data-dir")
+        .arg(&data_dir)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
@@ -226,6 +301,30 @@ pub fn soloist_process_running() -> bool {
             }
         }
     }
+    #[cfg(windows)]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        let Ok(target) = binary::binary_path().and_then(|p| {
+            p.canonicalize()
+                .map_err(|e| anyhow::anyhow!("canonicalize: {e}"))
+        }) else {
+            return false;
+        };
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+        );
+        let self_pid = Pid::from_u32(std::process::id());
+        sys.processes().iter().any(|(pid, proc_info)| {
+            *pid != self_pid
+                && proc_info
+                    .exe()
+                    .is_some_and(|exe| matching_soloist_path(exe, &target))
+        })
+    }
+    #[cfg(not(windows))]
     false
 }
 
@@ -239,10 +338,14 @@ pub async fn run_pair_mode() -> Result<()> {
     }
     println!("soloist is now waiting for pairing (2 minute timeout).");
     println!("Open the Spotify app on this network and select the 'isi-music' device.");
+    let data_dir = binary::data_dir();
     let child = Command::new(&path)
         .args(["-n", "isi-music", "--pair"])
+        .arg("--data-dir")
+        .arg(&data_dir)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
         .spawn()
         .context("spawning soloist pair mode")?;
     let res = tokio::time::timeout(

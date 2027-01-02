@@ -177,7 +177,7 @@ impl SettingsPanel {
             SettingsSection::Equalizer => crate::audio::eq::EQ_BANDS + 2,
             SettingsSection::Account => {
                 if self.config.spotify_enabled() {
-                    4
+                    5
                 } else {
                     3
                 }
@@ -324,18 +324,19 @@ impl SettingsPanel {
                     _ => SettingsAction::None,
                 },
                 SettingsSection::Account => {
-                    let spotify_offset = if self.config.spotify_enabled() { 0 } else { 1 };
+                    let spotify_offset = if self.config.spotify_enabled() { 0 } else { 2 };
                     let adjusted = self.selected_item + spotify_offset;
                     match adjusted {
                         0 => SettingsAction::SetupSpotify,
-                        1 => SettingsAction::SetupLastfm,
-                        2 => {
+                        1 => SettingsAction::ToggleItem,
+                        2 => SettingsAction::SetupLastfm,
+                        3 => {
                             self.music_dir_editing = true;
                             self.music_dir_input =
                                 self.config.local.music_dir.clone().unwrap_or_default();
                             SettingsAction::EditMusicDir
                         }
-                        3 => SettingsAction::ToggleItem,
+                        4 => SettingsAction::ToggleItem,
                         _ => SettingsAction::None,
                     }
                 }
@@ -829,9 +830,16 @@ impl SettingsPanel {
             ("Disabled", disabled_color)
         };
 
+        let backend_label = if self.config.soloist_backend() {
+            "soloist"
+        } else {
+            "librespot"
+        };
+
         let mut rows: Vec<(&str, &str, Color)> = Vec::new();
-        if state.spotify_enabled {
+        if self.config.spotify_enabled() {
             rows.push(("Spotify", spotify_status.0, spotify_status.1));
+            rows.push(("Backend", backend_label, accent_color));
         }
         rows.push(("Last.fm", lastfm_status.0, lastfm_status.1));
         rows.push((
@@ -873,6 +881,7 @@ impl SettingsPanel {
                                 "  (Enter: authorize)"
                             }
                         }
+                        "Backend" => "  (Enter: switch, restart to apply)",
                         "Last.fm" => {
                             if state.lastfm_pending {
                                 "  (Enter: cancel auth)"

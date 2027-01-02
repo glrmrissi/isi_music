@@ -79,9 +79,8 @@ impl App {
                     if let Some(rect) = self.state.widget_rects.get(&UiWidget::Progress) {
                         let duration = self.state.playback.duration_ms;
                         if duration > 0 {
-                            let bar_start = rect.x + 7;
-                            let bar_end = rect.x + rect.width.saturating_sub(7);
-                            let bar_w = bar_end.saturating_sub(bar_start);
+                            let (bar_start, bar_end, bar_w) =
+                                crate::ui::render::progress_bar_bounds(&self.state.playback, *rect);
                             if bar_w > 0 {
                                 let click_x = cx.clamp(bar_start, bar_end);
                                 let ratio = (click_x - bar_start) as f64 / bar_w as f64;

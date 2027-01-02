@@ -36,6 +36,49 @@ pub(crate) async fn build_streaming_player(
     Ok(Box::new(p) as Box<dyn AudioPlayer>)
 }
 
+pub(crate) async fn build_streaming_player_timed(
+    spotify: std::sync::Arc<crate::spotify::SpotifyClient>,
+    bitrate: librespot_playback::config::Bitrate,
+    gapless: bool,
+    timeout_msg: &str,
+) -> Result<Box<dyn AudioPlayer>, crate::app::deferred::PlayerBuildError> {
+    use crate::app::deferred::PlayerBuildError;
+    let cfg = crate::config::AppConfig::load().unwrap_or_default();
+    if cfg.soloist_backend() {
+        let device = cfg.soloist_device_name();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(180),
+            soloist::binary::ensure_binary(&spotify.http),
+        )
+        .await
+        .map_err(|_| PlayerBuildError::Timeout("Soloist download timed out".to_string()))?
+        .map_err(PlayerBuildError::from_anyhow)?;
+        let path = match outcome {
+            soloist::binary::EnsureOutcome::Ready(p)
+            | soloist::binary::EnsureOutcome::Refreshed(p)
+            | soloist::binary::EnsureOutcome::ReadyOffline(p) => p,
+        };
+        return tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            soloist::SoloistPlayer::new_with_binary(spotify, &device, path),
+        )
+        .await
+        .map_err(|_| PlayerBuildError::Timeout(timeout_msg.to_string()))
+        .and_then(|r| {
+            r.map(|p| Box::new(p) as Box<dyn AudioPlayer>)
+                .map_err(PlayerBuildError::from_anyhow)
+        });
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(20), async move {
+        let token = spotify.get_access_token().await?;
+        let p = NativePlayer::new(token, false, bitrate, gapless).await?;
+        Ok::<_, anyhow::Error>(Box::new(p) as Box<dyn AudioPlayer>)
+    })
+    .await
+    .map_err(|_| PlayerBuildError::Timeout(timeout_msg.to_string()))
+    .and_then(|r| r.map_err(PlayerBuildError::from_anyhow))
+}
+
 pub trait AudioPlayer: Send {
     fn set_queue(&mut self, uris: Vec<String>, start_index: usize);
     fn add_to_queue(
@@ -49,8 +92,19 @@ pub trait AudioPlayer: Send {
     );
     fn user_queue(&self) -> &[QueuedTrack];
     fn remove_from_user_queue(&mut self, index: usize);
+    fn move_in_user_queue(&mut self, _from: usize, _to: usize) -> bool {
+        false
+    }
+    fn clear_user_queue(&mut self) {}
     fn take_playing_queued(&mut self) -> Option<QueuedTrack>;
     fn play_from_user_queue(&mut self, index: usize) -> bool;
+
+    fn set_speed(&mut self, _speed: f32) -> bool {
+        false
+    }
+    fn speed(&self) -> f32 {
+        1.0
+    }
 
     fn set_queue_tracks(&mut self, tracks: &[TrackSummary], start_index: usize) {
         let uris = tracks.iter().map(|t| t.uri.clone()).collect();
@@ -66,6 +120,10 @@ pub trait AudioPlayer: Send {
     fn seek(&self, position_ms: u32);
     fn seek_mut(&mut self, position_ms: u32) {
         self.seek(position_ms);
+    }
+    fn seek_checked(&mut self, position_ms: u32) -> bool {
+        self.seek_mut(position_ms);
+        true
     }
 
     fn is_playing(&self) -> bool;

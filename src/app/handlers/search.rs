@@ -51,12 +51,14 @@ impl App {
             KeyCode::Esc => {
                 self.fetcher.cancel_all_pending(&mut self.state);
                 self.state.cancel_search();
+                self.last_live_query.clear();
             }
             KeyCode::Enter => {
                 let query = self.state.search_query.trim().to_string();
                 if query.is_empty() {
                     self.fetcher.cancel_all_pending(&mut self.state);
                     self.state.cancel_search();
+                    self.last_live_query.clear();
                 } else if query == self.last_live_query && self.state.search_results.is_some() {
                     self.state.search_active = false;
                 } else {
@@ -350,6 +352,7 @@ impl App {
                 }
             }
             ConfirmAction::DisconnectLastfm => self.toggle_lastfm_scrobbling(),
+            ConfirmAction::ClearQueue => self.queue_clear(),
         }
     }
 

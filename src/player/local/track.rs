@@ -14,7 +14,17 @@ pub struct LocalTrack {
 impl LocalTrack {
     pub fn uri_to_path(uri: &str) -> PathBuf {
         if let Some(s) = uri.strip_prefix("file://") {
-            PathBuf::from(s)
+            let normalized = if cfg!(windows)
+                && s.len() >= 3
+                && s.as_bytes()[0] == b'/'
+                && s.as_bytes()[1].is_ascii_alphabetic()
+                && s.as_bytes()[2] == b':'
+            {
+                &s[1..]
+            } else {
+                s
+            };
+            PathBuf::from(normalized)
         } else {
             PathBuf::from(uri)
         }

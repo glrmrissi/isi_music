@@ -60,7 +60,13 @@ impl KeybindsTomlOutput {
                 | Action::CycleRepeat
                 | Action::ToggleRadio
                 | Action::GetRecommendations
-                | Action::LikeTrack => playback.push(entry),
+                | Action::LikeTrack
+                | Action::LoopSetA
+                | Action::LoopSetB
+                | Action::LoopClear
+                | Action::SpeedDown
+                | Action::SpeedUp
+                | Action::SpeedReset => playback.push(entry),
                 Action::NavUp
                 | Action::NavDown
                 | Action::NavFirst
@@ -92,6 +98,10 @@ impl KeybindsTomlOutput {
                 | Action::OptionsPanel => modes.push(entry),
                 Action::AddToQueue
                 | Action::RemoveFromQueue
+                | Action::QueueMoveUp
+                | Action::QueueMoveDown
+                | Action::QueueClear
+                | Action::QueueSave
                 | Action::SortTracks
                 | Action::CopyTrackLink
                 | Action::AddToPlaylist

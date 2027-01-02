@@ -130,7 +130,32 @@ impl App {
                 self.dispatch_like_track();
             }
             A::AddToQueue => {
-                let track = if self.state.active_content == ActiveContent::LocalFiles {
+                let track = if let Some(sr) = &self.state.search_results {
+                    let map = |t: &crate::spotify::TrackSummary| {
+                        (
+                            t.uri.clone(),
+                            t.name.clone(),
+                            t.artist.clone(),
+                            t.album.clone(),
+                            t.duration_ms,
+                            t.cover_path.clone(),
+                        )
+                    };
+                    match sr.panel {
+                        crate::ui::SearchPanel::Tracks => sr
+                            .track_list
+                            .selected()
+                            .and_then(|idx| sr.tracks.get(idx).map(map)),
+                        crate::ui::SearchPanel::Podcasts => {
+                            sr.podcast_list.selected().and_then(|idx| {
+                                idx.checked_sub(sr.shows.len())
+                                    .and_then(|i| sr.episodes.get(i))
+                                    .map(map)
+                            })
+                        }
+                        _ => None,
+                    }
+                } else if self.state.active_content == ActiveContent::LocalFiles {
                     self.state.local_tree_list.selected().and_then(|vi| {
                         let actual_vi = self.state.sorted_track_indices.get(vi)?;
                         self.state
@@ -184,9 +209,47 @@ impl App {
                         )));
                         self.sync_queue_display();
                     } else {
-                        self.state.status_msg = Some(crate::ui::StatusMsg::info(
-                            "Start playback first to add to queue".to_string(),
-                        ));
+                        if !is_local && !self.spotify_enabled {
+                            self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                                "Spotify is disabled".to_string(),
+                            ));
+                            return;
+                        }
+                        let no_players = self.player_mgr.player.is_none()
+                            && self.player_mgr.parked_player.is_none();
+                        if no_players {
+                            let prev_status =
+                                self.state.status_msg.as_ref().map(|m| m.text.clone());
+                            let readiness = if is_local {
+                                self.ensure_local_player()
+                            } else {
+                                self.ensure_spotify_player()
+                            };
+                            if readiness == crate::app::deferred::PlayerReadiness::Unavailable {
+                                if self.state.status_msg.as_ref().map(|m| m.text.as_str())
+                                    == prev_status.as_deref()
+                                {
+                                    self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                                        "Start playback first to add to queue".to_string(),
+                                    ));
+                                }
+                                return;
+                            }
+                        }
+                        self.player_mgr
+                            .pending_queue
+                            .push(crate::player::QueuedTrack {
+                                uri,
+                                name: name.clone(),
+                                artist,
+                                album,
+                                duration_ms,
+                                cover_path: cover_path.map(std::path::PathBuf::from),
+                            });
+                        self.state.status_msg = Some(crate::ui::StatusMsg::info(format!(
+                            "+ {name} added to queue"
+                        )));
+                        self.sync_queue_display();
                     }
                 }
             }
@@ -205,11 +268,22 @@ impl App {
                             player.remove_from_user_queue(idx);
                         }
                     } else {
+                        let parked_len = self
+                            .player_mgr
+                            .parked_player
+                            .as_ref()
+                            .map(|p| p.user_queue().len())
+                            .unwrap_or(0);
                         let parked_idx = idx - active_len;
-                        if let Some(player) = &mut self.player_mgr.parked_player
-                            && parked_idx < player.user_queue().len()
-                        {
-                            player.remove_from_user_queue(parked_idx);
+                        if parked_idx < parked_len {
+                            if let Some(player) = &mut self.player_mgr.parked_player {
+                                player.remove_from_user_queue(parked_idx);
+                            }
+                        } else {
+                            let pending_idx = parked_idx - parked_len;
+                            if pending_idx < self.player_mgr.pending_queue.len() {
+                                self.player_mgr.pending_queue.remove(pending_idx);
+                            }
                         }
                     }
                     self.sync_queue_display();
@@ -579,6 +653,26 @@ impl App {
             A::Quit => {
                 self.should_quit = true;
             }
+            A::LoopSetA => self.ab_loop_set_a(),
+            A::LoopSetB => self.ab_loop_set_b(),
+            A::LoopClear => self.ab_loop_clear(),
+            A::SpeedDown => self.adjust_speed(-0.1),
+            A::SpeedUp => self.adjust_speed(0.1),
+            A::SpeedReset => self.reset_speed(),
+            A::QueueMoveUp => self.queue_move(-1),
+            A::QueueMoveDown => self.queue_move(1),
+            A::QueueClear => {
+                if self.state.queue_items.is_empty() {
+                    self.state.status_msg =
+                        Some(crate::ui::StatusMsg::info("Queue is empty".to_string()));
+                } else {
+                    self.state.confirm = Some(crate::ui::ConfirmDialog::new(
+                        "Clear all queued tracks?",
+                        crate::ui::ConfirmAction::ClearQueue,
+                    ));
+                }
+            }
+            A::QueueSave => self.queue_save(),
         }
     }
 }

@@ -44,7 +44,7 @@ fn click_to_list_index(
 }
 
 /// Format milliseconds as MM:SS for the seek status message.
-fn fmt_seek(ms: u64) -> String {
+pub(crate) fn fmt_seek(ms: u64) -> String {
     let secs = ms / 1000;
     let m = secs / 60;
     let s = secs % 60;

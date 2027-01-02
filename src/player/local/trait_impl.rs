@@ -78,6 +78,34 @@ impl AudioPlayer for LocalPlayer {
         }
     }
 
+    fn move_in_user_queue(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.user_queue.len() || to >= self.user_queue.len() || from == to {
+            return false;
+        }
+        let item = self.user_queue.remove(from);
+        self.user_queue.insert(to, item);
+        true
+    }
+
+    fn clear_user_queue(&mut self) {
+        self.user_queue.clear();
+    }
+
+    fn set_speed(&mut self, speed: f32) -> bool {
+        if !speed.is_finite() {
+            return false;
+        }
+        let clamped = (speed * 20.0).round() / 20.0;
+        let clamped = clamped.clamp(0.5, 2.0);
+        self.speed = clamped;
+        self.sink.set_speed(clamped);
+        true
+    }
+
+    fn speed(&self) -> f32 {
+        self.speed
+    }
+
     fn take_playing_queued(&mut self) -> Option<QueuedTrack> {
         self.playing_queued.take()
     }
@@ -154,19 +182,24 @@ impl AudioPlayer for LocalPlayer {
 
     fn seek(&self, position_ms: u32) {
         let pos = std::time::Duration::from_millis(position_ms as u64);
-        self.is_seeking.store(true, Ordering::SeqCst);
         if let Err(e) = self.sink.try_seek(pos) {
             tracing::warn!("Seek failed: {:?}", e);
-            self.is_seeking.store(false, Ordering::SeqCst);
-        } else {
-            let _ = self.seek_deadline.lock().map(|mut d| {
-                *d = Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
-            });
         }
     }
 
     fn seek_mut(&mut self, position_ms: u32) {
-        self.seek_by_reload(position_ms);
+        self.seek(position_ms);
+    }
+
+    fn seek_checked(&mut self, position_ms: u32) -> bool {
+        let pos = std::time::Duration::from_millis(position_ms as u64);
+        match self.sink.try_seek(pos) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("Seek failed: {:?}", e);
+                false
+            }
+        }
     }
 
     fn is_playing(&self) -> bool {
@@ -277,11 +310,7 @@ impl AudioPlayer for LocalPlayer {
                 t.name.clone()
             },
             artist: t.artist.clone(),
-            album: if t.album.is_empty() {
-                "Local Archive".to_string()
-            } else {
-                t.album.clone()
-            },
+            album: t.album.clone(),
             cover_path: t
                 .cover_path
                 .as_ref()
@@ -299,6 +328,7 @@ impl AudioPlayer for LocalPlayer {
             is_local: true,
             art_url: None,
             waveform: self.waveform(),
+            speed: self.speed,
             ..crate::ui::PlaybackState::default()
         })
     }

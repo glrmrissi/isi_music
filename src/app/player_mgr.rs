@@ -83,10 +83,12 @@ pub struct PlayerManager {
     pub progress_at_play_start: u64,
     pub initial_sync_done: bool,
     pub last_failed_player_attempt: Option<Instant>,
+    pub last_failed_player_error: Option<String>,
     pub last_failed_local_attempt: Option<Instant>,
     pub pending_player_restore: Option<PlayerRestore>,
     pub pending_player_build: Option<(crate::app::deferred::PlayerBuildKind, Instant)>,
     pub playback_sync_pending: bool,
+    pub pending_queue: Vec<QueuedTrack>,
 }
 
 impl PlayerManager {
@@ -118,11 +120,37 @@ impl PlayerManager {
             progress_at_play_start: 0,
             initial_sync_done: false,
             last_failed_player_attempt: None,
+            last_failed_player_error: None,
             last_failed_local_attempt: None,
             pending_player_restore: None,
             pending_player_build: None,
             playback_sync_pending: false,
+            pending_queue: Vec::new(),
         }
+    }
+
+    pub fn flush_pending_queue(&mut self, local_player: bool) {
+        if self.pending_queue.is_empty() {
+            return;
+        }
+        let Some(player) = self.player.as_mut() else {
+            return;
+        };
+        let (matching, rest): (Vec<QueuedTrack>, Vec<QueuedTrack>) = self
+            .pending_queue
+            .drain(..)
+            .partition(|qt| qt.uri.starts_with("file://") == local_player);
+        for qt in matching {
+            player.add_to_queue(
+                qt.uri,
+                qt.name,
+                qt.artist,
+                qt.album,
+                qt.duration_ms,
+                qt.cover_path,
+            );
+        }
+        self.pending_queue = rest;
     }
 
     pub fn take_restore_snapshot(&mut self, progress_ms: u64) -> Option<PlayerRestore> {
@@ -165,10 +193,23 @@ impl PlayerManager {
         if self.parked_player.is_some() && self.local_active {
             std::mem::swap(&mut self.player, &mut self.parked_player);
             self.local_active = false;
+            self.flush_pending_queue(false);
             self.band_energies = self.player.as_ref().and_then(|p| p.band_energies());
             return PlayerReadiness::Ready;
         }
-        if let Some((_, since)) = self.pending_player_build {
+        if let Some((kind, since)) = self.pending_player_build {
+            let is_spotify_build = matches!(
+                kind,
+                crate::app::deferred::PlayerBuildKind::Spotify
+                    | crate::app::deferred::PlayerBuildKind::Reconnect
+            );
+            let downloading = is_spotify_build
+                && crate::player::soloist::binary::DOWNLOAD_IN_PROGRESS
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            if downloading {
+                self.pending_player_build = Some((kind, Instant::now()));
+                return PlayerReadiness::Pending;
+            }
             if since.elapsed() < Duration::from_secs(30) {
                 return PlayerReadiness::Pending;
             }
@@ -178,9 +219,10 @@ impl PlayerManager {
         if let Some(t) = self.last_failed_player_attempt
             && t.elapsed() < Duration::from_secs(10)
         {
-            state.status_msg = Some(crate::ui::StatusMsg::error(
-                "Spotify streaming unavailable — retry in a few seconds".to_string(),
-            ));
+            let msg = self.last_failed_player_error.clone().unwrap_or_else(|| {
+                "Spotify streaming unavailable, retry in a few seconds".to_string()
+            });
+            state.status_msg = Some(crate::ui::StatusMsg::error(msg));
             return PlayerReadiness::Unavailable;
         }
         self.last_failed_player_attempt = Some(Instant::now());
@@ -193,14 +235,13 @@ impl PlayerManager {
         let gapless = audio.gapless;
         let tx = event_tx.clone();
         tokio::spawn(async move {
-            use crate::app::deferred::PlayerBuildError;
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(20),
-                crate::player::build_streaming_player(spotify, bitrate, gapless),
+            let result = crate::player::build_streaming_player_timed(
+                spotify,
+                bitrate,
+                gapless,
+                "Spotify player build timed out",
             )
-            .await
-            .map_err(|_| PlayerBuildError::Timeout("Spotify player build timed out".to_string()))
-            .and_then(|r| r.map_err(PlayerBuildError::from_anyhow));
+            .await;
             let _ = tx.send(crate::app::deferred::AppEvent::PlayerBuilt {
                 kind: crate::app::deferred::PlayerBuildKind::Spotify,
                 result,
@@ -221,10 +262,23 @@ impl PlayerManager {
         if self.parked_player.is_some() && !self.local_active {
             std::mem::swap(&mut self.player, &mut self.parked_player);
             self.local_active = true;
+            self.flush_pending_queue(true);
             self.band_energies = self.player.as_ref().and_then(|p| p.band_energies());
             return PlayerReadiness::Ready;
         }
-        if let Some((_, since)) = self.pending_player_build {
+        if let Some((kind, since)) = self.pending_player_build {
+            let is_spotify_build = matches!(
+                kind,
+                crate::app::deferred::PlayerBuildKind::Spotify
+                    | crate::app::deferred::PlayerBuildKind::Reconnect
+            );
+            let downloading = is_spotify_build
+                && crate::player::soloist::binary::DOWNLOAD_IN_PROGRESS
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            if downloading {
+                self.pending_player_build = Some((kind, Instant::now()));
+                return PlayerReadiness::Pending;
+            }
             if since.elapsed() < Duration::from_secs(30) {
                 return PlayerReadiness::Pending;
             }
@@ -288,8 +342,8 @@ impl PlayerManager {
             }
             let elapsed = self
                 .playing_started_at
-                .map(|t| t.elapsed().as_millis() as u64)
-                .unwrap_or(0);
+                .map(|t| t.elapsed().as_millis() as f64 * f64::from(state.playback.speed.max(0.1)))
+                .unwrap_or(0.0) as u64;
             state.playback.progress_ms = self.progress_at_play_start + elapsed;
             if state.playback.progress_ms >= state.playback.duration_ms && self.player.is_none() {
                 state.playback.is_playing = false;
@@ -300,8 +354,8 @@ impl PlayerManager {
         } else if self.playing_started_at.is_some() {
             let elapsed = self
                 .playing_started_at
-                .map(|t| t.elapsed().as_millis() as u64)
-                .unwrap_or(0);
+                .map(|t| t.elapsed().as_millis() as f64 * f64::from(state.playback.speed.max(0.1)))
+                .unwrap_or(0.0) as u64;
             self.progress_at_play_start += elapsed;
             self.playing_started_at = None;
         }
@@ -334,6 +388,9 @@ impl PlayerManager {
                         } else {
                             result.needs_crossover = true;
                             state.playback.is_playing = false;
+                            state.playback.progress_ms = state.playback.duration_ms;
+                            self.playing_started_at = None;
+                            self.progress_at_play_start = state.playback.duration_ms;
                         }
                     }
                     PlayerNotification::Playing => {

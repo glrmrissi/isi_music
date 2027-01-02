@@ -3,10 +3,13 @@ pub mod deferred;
 pub mod fetcher;
 pub mod handlers;
 pub mod integrations;
+pub mod ipc_server;
 pub mod library;
 pub mod metadata;
+pub mod playback_ext;
 pub mod player;
 pub mod player_mgr;
+pub mod queue;
 pub mod theme_mgr;
 #[cfg(feature = "album-art")]
 pub mod thumbs;
@@ -88,6 +91,7 @@ pub struct App {
     thumb_inflight: std::collections::HashSet<String>,
     #[cfg(feature = "album-art")]
     thumb_failed: std::collections::HashSet<String>,
+    _ipc_guard: ipc_server::TuiIpcGuard,
 }
 
 impl App {
@@ -249,7 +253,7 @@ impl App {
             }
         }
 
-        let mut pb = if spotify_enabled {
+        let mut pb = if spotify_enabled && !cfg.soloist_backend() {
             spotify.fetch_playback().await.unwrap_or_default()
         } else {
             crate::ui::PlaybackState::default()
@@ -344,6 +348,7 @@ impl App {
         state.lastfm_connected = lastfm.is_some();
 
         let (app_event_tx, app_event_rx) = tokio::sync::mpsc::unbounded_channel();
+        let ipc_guard = ipc_server::spawn(app_event_tx.clone());
         #[cfg(feature = "album-art")]
         let (thumb_tx, thumb_rx) = tokio::sync::mpsc::unbounded_channel();
 
@@ -415,6 +420,7 @@ impl App {
             #[cfg(feature = "album-art")]
             thumb_failed: std::collections::HashSet::new(),
             last_live_query: String::new(),
+            _ipc_guard: ipc_guard,
         })
     }
 
@@ -520,6 +526,7 @@ impl App {
             #[cfg(feature = "album-art")]
             thumb_failed: std::collections::HashSet::new(),
             last_live_query: String::new(),
+            _ipc_guard: ipc_server::TuiIpcGuard::disabled(),
         }
     }
 
@@ -745,10 +752,18 @@ impl App {
                 }
 
                 if let Some(player) = &mut self.player_mgr.player {
-                    if self.player_mgr.local_active {
-                        player.seek_mut(target_pos);
+                    let ok = if self.player_mgr.local_active {
+                        player.seek_checked(target_pos)
                     } else {
                         player.seek(target_pos);
+                        true
+                    };
+                    if !ok {
+                        self.state.playback.loop_a_ms = None;
+                        self.state.playback.loop_b_ms = None;
+                        self.state.status_msg = Some(crate::ui::StatusMsg::error(
+                            "Seek not supported for this file".to_string(),
+                        ));
                     }
                 }
             }
@@ -1027,6 +1042,7 @@ impl App {
             }
 
             self.player_mgr.interpolate_progress(&mut self.state);
+            self.tick_ab_loop();
             let downloading = crate::player::soloist::binary::DOWNLOAD_IN_PROGRESS
                 .load(std::sync::atomic::Ordering::Relaxed);
             let msg = "Downloading audio component, this can take a minute...";

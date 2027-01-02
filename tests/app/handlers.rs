@@ -800,6 +800,109 @@ async fn dispatch_add_to_queue_appends_to_player_queue() {
 }
 
 #[tokio::test]
+async fn dispatch_add_to_queue_uses_search_results_when_present() {
+    let mut app = App::new_for_test().await;
+    let mock = Box::new(MockPlayer::new(Arc::default(), Arc::default()));
+    app.player_mgr.player = Some(mock);
+
+    let search_track = TrackSummary {
+        uri: "spotify:track:search".into(),
+        name: "Search Track".into(),
+        artist: "Search Artist".into(),
+        album: "Search Album".into(),
+        duration_ms: 180_000,
+        cover_path: None,
+        thumb_url: None,
+        added_at: None,
+    };
+    let full = crate::spotify::FullSearchResults {
+        tracks: vec![search_track],
+        artists: vec![],
+        albums: vec![],
+        playlists: vec![],
+        shows: vec![],
+        episodes: vec![],
+        tracks_total: 1,
+        artists_total: 0,
+        albums_total: 0,
+        playlists_total: 0,
+        shows_total: 0,
+        episodes_total: 0,
+    };
+    app.state.search_results = Some(crate::ui::SearchResults::new("query".into(), full));
+
+    app.state.active_content = crate::ui::ActiveContent::Tracks;
+    app.state.tracks = vec![TrackSummary {
+        uri: "spotify:track:library".into(),
+        name: "Library Track".into(),
+        artist: "Library Artist".into(),
+        album: "Library Album".into(),
+        duration_ms: 200_000,
+        cover_path: None,
+        thumb_url: None,
+        added_at: None,
+    }];
+    app.state.track_list.select(Some(0));
+    app.state.sorted_track_indices = vec![0];
+
+    app.dispatch(Action::AddToQueue);
+
+    let player = app.player_mgr.player.as_ref().unwrap();
+    assert_eq!(player.user_queue().len(), 1);
+    assert_eq!(player.user_queue()[0].uri, "spotify:track:search");
+}
+
+#[tokio::test]
+async fn dispatch_add_to_queue_does_not_queue_when_spotify_disabled() {
+    let mut app = App::new_for_test().await;
+    app.spotify_enabled = false;
+    app.state.active_content = crate::ui::ActiveContent::Tracks;
+    app.state.tracks = vec![TrackSummary {
+        uri: "spotify:track:disabled".into(),
+        name: "Disabled Track".into(),
+        artist: "Artist".into(),
+        album: "Album".into(),
+        duration_ms: 180_000,
+        cover_path: None,
+        thumb_url: None,
+        added_at: None,
+    }];
+    app.state.track_list.select(Some(0));
+    app.state.sorted_track_indices = vec![0];
+
+    app.dispatch(Action::AddToQueue);
+
+    assert!(app.player_mgr.pending_queue.is_empty());
+    assert!(app.state.status_msg.is_some());
+}
+
+#[tokio::test]
+async fn dispatch_enter_on_pending_queue_item_sets_status() {
+    let mut app = App::new_for_test().await;
+    app.player_mgr.pending_queue.push(QueuedTrack {
+        uri: "spotify:track:pending".into(),
+        name: "Pending Track".into(),
+        artist: "Artist".into(),
+        album: String::new(),
+        duration_ms: 180_000,
+        cover_path: None,
+    });
+    app.sync_queue_display();
+    app.state.focus = Focus::Queue;
+    app.state.queue_list.select(Some(0));
+
+    app.dispatch(Action::Enter);
+
+    assert_eq!(app.player_mgr.pending_queue.len(), 1);
+    assert!(
+        app.state
+            .status_msg
+            .as_ref()
+            .is_some_and(|m| m.text.contains("waiting for its player"))
+    );
+}
+
+#[tokio::test]
 async fn dispatch_remove_from_queue_removes_item() {
     let mut app = App::new_for_test().await;
     let mut mock = Box::new(MockPlayer::new(Arc::default(), Arc::default()));
@@ -1725,4 +1828,197 @@ async fn backspace_without_last_jump_is_noop() {
     app.handle_key(KeyCode::Backspace, KeyModifiers::NONE)
         .unwrap();
     assert!(app.state.jump_menu.is_none());
+}
+
+#[tokio::test]
+async fn ab_loop_set_tick_and_clear() {
+    let mut app = App::new_for_test().await;
+    app.player_mgr.player = Some(Box::new(MockPlayer::new(Arc::default(), Arc::default())));
+    app.state.playback.is_playing = true;
+    app.state.playback.duration_ms = 60_000;
+    app.state.playback.progress_ms = 10_000;
+
+    app.ab_loop_set_a();
+    assert_eq!(app.state.playback.loop_a_ms, Some(10_000));
+
+    app.state.playback.progress_ms = 5_000;
+    app.ab_loop_set_b();
+    assert_eq!(app.state.playback.loop_b_ms, None);
+
+    app.state.playback.progress_ms = 20_000;
+    app.ab_loop_set_b();
+    assert_eq!(app.state.playback.loop_b_ms, Some(20_000));
+
+    app.state.playback.progress_ms = 20_500;
+    app.tick_ab_loop();
+    assert_eq!(app.state.playback.progress_ms, 10_000);
+    assert_eq!(app.seek_rx.try_recv().ok(), Some(10_000));
+
+    app.ab_loop_clear();
+    assert_eq!(app.state.playback.loop_a_ms, None);
+    assert_eq!(app.state.playback.loop_b_ms, None);
+}
+
+#[tokio::test]
+async fn speed_rejected_for_non_local_player() {
+    let mut app = App::new_for_test().await;
+    app.player_mgr.player = Some(Box::new(MockPlayer::new(Arc::default(), Arc::default())));
+    app.set_playback_speed(1.5);
+    assert!((app.state.playback.speed - 1.0).abs() < f32::EPSILON);
+    assert!(
+        app.state
+            .status_msg
+            .as_ref()
+            .is_some_and(|m| m.text.contains("local audio"))
+    );
+}
+
+#[tokio::test]
+async fn queue_move_and_clear_active_and_pending() {
+    let make = |uri: &str, name: &str| QueuedTrack {
+        uri: uri.into(),
+        name: name.into(),
+        artist: "A".into(),
+        album: String::new(),
+        duration_ms: 1000,
+        cover_path: None,
+    };
+    let mut app = App::new_for_test().await;
+    app.player_mgr.player = Some(Box::new(MockPlayer::with_queue(vec![
+        make("spotify:track:1", "One"),
+        make("spotify:track:2", "Two"),
+    ])));
+    app.player_mgr.pending_queue = vec![
+        make("file:///tmp/a.wav", "Local A"),
+        make("file:///tmp/b.wav", "Local B"),
+    ];
+    app.sync_queue_display();
+    app.state.focus = Focus::Queue;
+
+    app.state.queue_list.select(Some(1));
+    app.queue_move(-1);
+    assert_eq!(app.state.queue_list.selected(), Some(0));
+    assert_eq!(
+        app.player_mgr.player.as_ref().unwrap().user_queue()[0].uri,
+        "spotify:track:2"
+    );
+
+    app.state.queue_list.select(Some(2));
+    app.queue_move(1);
+    assert_eq!(app.state.queue_list.selected(), Some(3));
+    assert_eq!(app.player_mgr.pending_queue[1].uri, "file:///tmp/a.wav");
+
+    app.queue_clear();
+    assert!(app.player_mgr.pending_queue.is_empty());
+    assert!(
+        app.player_mgr
+            .player
+            .as_ref()
+            .unwrap()
+            .user_queue()
+            .is_empty()
+    );
+    assert!(app.state.queue_items.is_empty());
+}
+
+#[tokio::test]
+async fn ipc_handle_command_status_json_and_controls() {
+    let mut app = App::new_for_test().await;
+    app.player_mgr.player = Some(Box::new(MockPlayer::new(Arc::default(), Arc::default())));
+    app.state.playback.title = "Song".into();
+    app.state.playback.artist = "Artist".into();
+    app.state.playback.duration_ms = 60_000;
+    app.state.playback.progress_ms = 12_000;
+    app.state.playback.is_playing = true;
+
+    assert_eq!(
+        crate::app::ipc_server::handle_command(&mut app, "ping"),
+        "pong"
+    );
+    let raw = crate::app::ipc_server::handle_command(&mut app, "now-playing --json");
+    let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(json["title"], "Song");
+    assert_eq!(json["is_playing"], true);
+    assert_eq!(json["progress_ms"], 12_000);
+
+    assert!(crate::app::ipc_server::handle_command(&mut app, "loop-a").contains("Loop A"));
+    app.state.playback.progress_ms = 24_000;
+    assert!(crate::app::ipc_server::handle_command(&mut app, "loop-b").contains("Loop A-B"));
+    assert_eq!(app.state.playback.loop_b_ms, Some(24_000));
+    assert_eq!(
+        crate::app::ipc_server::handle_command(&mut app, "loop-clear"),
+        "loop cleared"
+    );
+    assert_eq!(
+        crate::app::ipc_server::handle_command(&mut app, "seek +5000"),
+        "seek: 29000ms"
+    );
+    assert_eq!(
+        crate::app::ipc_server::handle_command(&mut app, "volume 75"),
+        "volume: 75"
+    );
+    assert_eq!(app.state.playback.volume, 75);
+    assert!(
+        crate::app::ipc_server::handle_command(&mut app, "playlists")
+            .contains("only available in daemon mode")
+    );
+    assert!(
+        crate::app::ipc_server::handle_command(&mut app, "play spotify:playlist:abc")
+            .contains("only available in daemon mode")
+    );
+}
+
+#[tokio::test]
+async fn queue_clear_action_requires_confirmation() {
+    let mut app = App::new_for_test().await;
+    app.player_mgr.pending_queue.push(QueuedTrack {
+        uri: "file:///tmp/a.wav".into(),
+        name: "Local A".into(),
+        artist: "A".into(),
+        album: String::new(),
+        duration_ms: 1000,
+        cover_path: None,
+    });
+    app.sync_queue_display();
+
+    app.dispatch(Action::QueueClear);
+    assert_eq!(app.player_mgr.pending_queue.len(), 1);
+    assert_eq!(
+        app.state.confirm.as_ref().map(|c| c.action),
+        Some(crate::ui::ConfirmAction::ClearQueue)
+    );
+}
+
+#[tokio::test]
+async fn queue_move_outside_queue_focus_sets_status() {
+    let mut app = App::new_for_test().await;
+    app.state.focus = Focus::Tracks;
+    app.queue_move(-1);
+    assert!(
+        app.state
+            .status_msg
+            .as_ref()
+            .is_some_and(|m| m.text.contains("Queue panel"))
+    );
+}
+
+#[test]
+fn progress_bar_bounds_shrinks_with_badges() {
+    let area = ratatui::layout::Rect::new(0, 0, 80, 1);
+    let plain = crate::ui::PlaybackState {
+        progress_ms: 10_000,
+        duration_ms: 120_000,
+        ..Default::default()
+    };
+    let with_badges = crate::ui::PlaybackState {
+        shuffle: true,
+        speed: 1.5,
+        loop_a_ms: Some(1_000),
+        loop_b_ms: Some(5_000),
+        ..plain.clone()
+    };
+    let (_, _, plain_w) = crate::ui::render::progress_bar_bounds(&plain, area);
+    let (_, _, badge_w) = crate::ui::render::progress_bar_bounds(&with_badges, area);
+    assert!(badge_w < plain_w);
+    assert_eq!(plain_w - badge_w, " Shuf 1.5x A-B".len());
 }

@@ -74,15 +74,20 @@ pub async fn run() -> anyhow::Result<()> {
     println!("  {}", "-".repeat(50));
     println!();
 
-    let mut results = vec![
-        check_config(),
-        check_spotify_client_id(),
-        check_spotify_refresh_token(),
-        check_local_music_dir(),
-        check_lastfm(),
-    ];
+    let cfg = config::AppConfig::load().unwrap_or_default();
+    let mut results = vec![check_config()];
+    if cfg.spotify_enabled() {
+        results.push(check_spotify_client_id());
+        results.push(check_spotify_refresh_token());
+    }
+    results.push(check_local_music_dir());
+    results.push(check_lastfm());
 
     results.push(check_lastfm_api().await);
+
+    if cfg.spotify_enabled() && cfg.soloist_backend() {
+        results.extend(check_soloist().await);
+    }
 
     #[cfg(target_os = "linux")]
     {
@@ -154,7 +159,11 @@ fn check_config() -> CheckResult {
                     let lastfm_set = config::load_lastfm_session_key().is_some()
                         || cfg.lastfm.session_key.is_some();
                     let sections: Vec<&str> = [
-                        Some("spotify"),
+                        Some(if cfg.spotify_enabled() {
+                            "spotify"
+                        } else {
+                            "local-only"
+                        }),
                         cfg.local.music_dir.is_some().then_some("local"),
                         lastfm_set.then_some("lastfm"),
                         cfg.discord.enabled.unwrap_or(false).then_some("discord"),
@@ -359,6 +368,193 @@ fn check_windows_terminal() -> CheckResult {
             "For best experience, use Windows Terminal",
         )
     }
+}
+
+async fn check_soloist() -> Vec<CheckResult> {
+    use crate::player::soloist::binary;
+    let mut results = Vec::new();
+
+    let path = match binary::binary_path() {
+        Ok(p) => p,
+        Err(e) => {
+            results.push(CheckResult::fail(
+                "Soloist binary",
+                &format!("{e}"),
+                "Could not determine soloist binary directory",
+            ));
+            return results;
+        }
+    };
+
+    if !path.exists() {
+        results.push(CheckResult::fail(
+            "Soloist binary",
+            &format!("missing at {}", path.display()),
+            "Run: isi-music setup-soloist",
+        ));
+    } else {
+        let out = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio::process::Command::new(&path)
+                .arg("--version")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        match out {
+            Ok(Ok(o)) if o.status.success() => {
+                let text = String::from_utf8_lossy(&o.stdout);
+                match binary::parse_build_date(&text) {
+                    Some(date) => {
+                        let left = binary::days_left(date);
+                        if left <= 0 {
+                            results.push(CheckResult::fail(
+                                "Soloist binary",
+                                &format!("expired (build {date})"),
+                                "Launch isi-music or run `isi-music setup-soloist` to refresh",
+                            ));
+                        } else if left <= 14 {
+                            results.push(CheckResult::warn(
+                                "Soloist binary",
+                                &format!("expires in {left} day(s) (build {date})"),
+                                "isi-music will refresh it automatically on startup",
+                            ));
+                        } else {
+                            results.push(CheckResult::ok(
+                                "Soloist binary",
+                                &format!("ready ({left} days left, build {date})"),
+                            ));
+                        }
+                    }
+                    None => results.push(CheckResult::fail(
+                        "Soloist binary",
+                        "could not parse build date from --version",
+                        "Run: isi-music setup-soloist",
+                    )),
+                }
+            }
+            _ => results.push(CheckResult::fail(
+                "Soloist binary",
+                "failed to execute --version",
+                "Run: isi-music setup-soloist",
+            )),
+        }
+
+        let pin = binary::pin_path()
+            .ok()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+        match (pin, binary::sha256_file(&path).await) {
+            (Some(expected), Ok(actual)) if expected == actual => {
+                results.push(CheckResult::ok("Soloist hash", "matches pinned SHA256"));
+            }
+            (Some(_), Ok(_)) => {
+                results.push(CheckResult::fail(
+                    "Soloist hash",
+                    "SHA256 mismatch with pinned hash",
+                    "Run: isi-music setup-soloist to re-download and re-pin",
+                ));
+            }
+            (None, Ok(_)) => {
+                results.push(CheckResult::warn(
+                    "Soloist hash",
+                    "no pinned SHA256 found",
+                    "isi-music will pin the hash on next launch",
+                ));
+            }
+            (_, Err(e)) => {
+                results.push(CheckResult::fail(
+                    "Soloist hash",
+                    &format!("failed to hash binary: {e}"),
+                    "Check file permissions or run `isi-music setup-soloist`",
+                ));
+            }
+        }
+    }
+
+    let api_key = binary::data_dir().join("credentials").join("api_key");
+    let has_env = std::env::var("SOLOIST_API_KEY").is_ok_and(|k| !k.trim().is_empty());
+    let has_file = std::fs::metadata(&api_key).is_ok_and(|m| m.len() > 0);
+    if has_env || has_file {
+        let detail = if has_env {
+            "configured via SOLOIST_API_KEY"
+        } else {
+            "stored in soloist credentials/api_key"
+        };
+        results.push(CheckResult::ok("Soloist API key", detail));
+    } else {
+        results.push(CheckResult::fail(
+            "Soloist API key",
+            "not configured",
+            "Run: isi-music setup-soloist",
+        ));
+    }
+
+    let users_dir = binary::data_dir().join("cache").join("Users");
+    let paired = std::fs::read_dir(&users_dir)
+        .ok()
+        .is_some_and(|mut it| it.next().is_some());
+    if paired {
+        results.push(CheckResult::ok(
+            "Soloist pairing",
+            "session found in cache/Users",
+        ));
+    } else {
+        results.push(CheckResult::warn(
+            "Soloist pairing",
+            "no paired session found yet",
+            "Run `isi-music setup-soloist` or select 'isi-music' in the Spotify app on first run",
+        ));
+    }
+
+    let lock_path = binary::data_dir().join("isi-soloist.lock");
+    if lock_path.exists() {
+        use fs2::FileExt;
+        match std::fs::OpenOptions::new().write(true).open(&lock_path) {
+            Ok(file) => match file.try_lock_exclusive() {
+                Ok(()) => {
+                    let _ = file.unlock();
+                    results.push(CheckResult::ok("Soloist lock", "available"));
+                }
+                Err(_) => results.push(CheckResult::ok(
+                    "Soloist lock",
+                    "held by a running soloist instance",
+                )),
+            },
+            Err(e) => results.push(CheckResult::warn(
+                "Soloist lock",
+                &format!("could not inspect lock: {e}"),
+                "Check permissions on the soloist data directory",
+            )),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let has_pactl = command_exists("pactl");
+        let has_parec = command_exists("parec");
+        if has_pactl && has_parec {
+            results.push(CheckResult::ok(
+                "Soloist visualizer",
+                "pactl + parec available",
+            ));
+        } else {
+            results.push(CheckResult::warn(
+                "Soloist visualizer",
+                "pactl/parec missing (visualizer disabled for soloist)",
+                "Install pulseaudio-utils",
+            ));
+        }
+    }
+
+    results
+}
+
+#[cfg(target_os = "linux")]
+fn command_exists(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
 }
 
 async fn check_network() -> CheckResult {

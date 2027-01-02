@@ -186,6 +186,7 @@ impl SpotifyClient {
             lyrics_loading: false,
             waveform: None,
             context_uri,
+            ..PlaybackState::default()
         })
     }
 

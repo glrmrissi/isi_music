@@ -93,16 +93,107 @@ mod imp {
     use windows::Win32::Media::Audio::{
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
         AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
-        MMDeviceEnumerator, WAVEFORMATEX, eConsole, eRender,
+        MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eConsole, eRender,
     };
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+        CoUninitialize,
     };
     use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
     use crate::audio::audio_sink::AnalyzerHandle;
 
     const TARGET_RATE: u32 = 44100;
+    const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
+    const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+    const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: windows::core::GUID =
+        windows::core::GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+    const KSDATAFORMAT_SUBTYPE_PCM: windows::core::GUID =
+        windows::core::GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+
+    enum SampleFormat {
+        F32,
+        I16,
+        I32,
+    }
+
+    struct ComGuard;
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+
+    struct CoTaskMemGuard(*const core::ffi::c_void);
+    impl Drop for CoTaskMemGuard {
+        fn drop(&mut self) {
+            unsafe {
+                CoTaskMemFree(Some(self.0));
+            }
+        }
+    }
+
+    struct EventGuard(windows::Win32::Foundation::HANDLE);
+    impl Drop for EventGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = windows_sys::Win32::Foundation::CloseHandle(self.0.0);
+            }
+        }
+    }
+
+    struct StopGuard<'a>(&'a IAudioClient);
+    impl Drop for StopGuard<'_> {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = self.0.Stop();
+            }
+        }
+    }
+
+    unsafe fn detect_sample_format(
+        format_ptr: *const WAVEFORMATEX,
+    ) -> Option<(SampleFormat, usize, u32, usize)> {
+        let format = unsafe { format_ptr.read_unaligned() };
+        let channels = format.nChannels as usize;
+        let input_rate = format.nSamplesPerSec;
+        let block_align = format.nBlockAlign as usize;
+        if channels == 0 || input_rate == 0 || block_align == 0 {
+            return None;
+        }
+        let bits = format.wBitsPerSample;
+        let tag = format.wFormatTag;
+        let min_i16 = channels.checked_mul(2)?;
+        let min_f32 = channels.checked_mul(4)?;
+        let sample_fmt = if tag == WAVE_FORMAT_IEEE_FLOAT {
+            (bits == 32 && block_align >= min_f32).then_some(SampleFormat::F32)
+        } else if tag == WAVE_FORMAT_PCM as u16 {
+            match bits {
+                16 if block_align >= min_i16 => Some(SampleFormat::I16),
+                32 if block_align >= min_f32 => Some(SampleFormat::I32),
+                _ => None,
+            }
+        } else if tag == WAVE_FORMAT_EXTENSIBLE && format.cbSize >= 22 {
+            let ext = unsafe { format_ptr.cast::<WAVEFORMATEXTENSIBLE>().read_unaligned() };
+            let sub = ext.SubFormat;
+            if sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT && bits == 32 && block_align >= min_f32 {
+                Some(SampleFormat::F32)
+            } else if sub == KSDATAFORMAT_SUBTYPE_PCM {
+                match bits {
+                    16 if block_align >= min_i16 => Some(SampleFormat::I16),
+                    32 if block_align >= min_f32 => Some(SampleFormat::I32),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }?;
+        Some((sample_fmt, channels, input_rate, block_align))
+    }
 
     pub struct MonitorCapture {
         shutdown: Arc<AtomicBool>,
@@ -149,6 +240,7 @@ mod imp {
             if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {
                 return;
             }
+            let _com = ComGuard;
             let enumerator: IMMDeviceEnumerator =
                 match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
                     Ok(e) => e,
@@ -166,21 +258,17 @@ mod imp {
                 Ok(f) => f,
                 Err(_) => return,
             };
-            let format = &*format_ptr;
-            let channels = format.nChannels.max(1) as usize;
-            let input_rate = format.nSamplesPerSec;
-            let block_align = format.nBlockAlign as usize;
-            if block_align == 0 || input_rate == 0 {
-                CoTaskMemFree(Some(format_ptr.cast()));
+            let _format = CoTaskMemGuard(format_ptr.cast());
+            let Some((sample_fmt, channels, input_rate, block_align)) =
+                detect_sample_format(format_ptr)
+            else {
                 return;
-            }
+            };
             let event = match CreateEventW(None, false, false, None) {
                 Ok(e) => e,
-                Err(_) => {
-                    CoTaskMemFree(Some(format_ptr.cast()));
-                    return;
-                }
+                Err(_) => return,
             };
+            let _event = EventGuard(event);
             let flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
             if client
                 .Initialize(
@@ -193,20 +281,19 @@ mod imp {
                 )
                 .is_err()
             {
-                CoTaskMemFree(Some(format_ptr.cast()));
+                return;
+            }
+            if client.SetEventHandle(event).is_err() {
                 return;
             }
             let capture: IAudioCaptureClient = match client.GetService() {
                 Ok(c) => c,
-                Err(_) => {
-                    CoTaskMemFree(Some(format_ptr.cast()));
-                    return;
-                }
+                Err(_) => return,
             };
             if client.Start().is_err() {
-                CoTaskMemFree(Some(format_ptr.cast()));
                 return;
             }
+            let _stop = StopGuard(&client);
 
             let mut resampler = LinearResampler::new(input_rate);
             while !shutdown.load(Ordering::Relaxed) {
@@ -230,7 +317,8 @@ mod imp {
                     {
                         break;
                     }
-                    let silent = buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0;
+                    let silent =
+                        buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32) != 0 || data.is_null();
                     let mut emit = |s: f32| analyzer.push_mono(s);
                     for frame in 0..frames as usize {
                         let mono = if silent {
@@ -239,7 +327,22 @@ mod imp {
                             let base = data.add(frame * block_align);
                             let mut sum = 0.0f32;
                             for ch in 0..channels {
-                                sum += *(base.add(ch * 4) as *const f32);
+                                let sample = match sample_fmt {
+                                    SampleFormat::F32 => {
+                                        std::ptr::read_unaligned(base.add(ch * 4) as *const f32)
+                                    }
+                                    SampleFormat::I16 => {
+                                        std::ptr::read_unaligned(base.add(ch * 2) as *const i16)
+                                            as f32
+                                            / 32768.0
+                                    }
+                                    SampleFormat::I32 => {
+                                        std::ptr::read_unaligned(base.add(ch * 4) as *const i32)
+                                            as f32
+                                            / 2_147_483_648.0
+                                    }
+                                };
+                                sum += sample;
                             }
                             sum / channels as f32
                         };
@@ -248,9 +351,6 @@ mod imp {
                     let _ = capture.ReleaseBuffer(frames);
                 }
             }
-
-            let _ = client.Stop();
-            CoTaskMemFree(Some(format_ptr.cast()));
         }
     }
 

@@ -154,13 +154,17 @@ pub(crate) async fn run_soloist_setup(cfg: &mut crate::config::AppConfig) -> Res
 
     let theme = dialoguer::theme::ColorfulTheme::default();
     let key: String = dialoguer::Password::with_theme(&theme)
-        .with_prompt("Paste your Soloist API key (empty to keep current)")
+        .with_prompt("Paste your Soloist API key (input is hidden, empty to keep current)")
         .allow_empty_password(true)
         .interact()?;
 
-    if !key.trim().is_empty() {
-        match crate::player::soloist::process::store_api_key(key.trim()).await {
-            Ok(()) => println!("API key stored in the soloist data directory."),
+    let key = key.trim();
+    if !key.is_empty() {
+        match crate::player::soloist::process::store_api_key(key).await {
+            Ok(()) => println!(
+                "API key stored in the soloist data directory ({} chars).",
+                key.len()
+            ),
             Err(e) => {
                 println!(" FAILED");
                 println!("Error storing key: {e:#}");
@@ -377,11 +381,23 @@ PLAYBACK CONTROL
 QUEUE MANAGEMENT
   isi-music --playlists               List your playlists (ID + name)
   isi-music --play <ID|name>         Load playlist by ID or name (fuzzy match)
-  isi-music --liked [--limit N]      Load liked songs (limit to N, default 100)
-  isi-music --search <query>         Search within loaded queue
-  isi-music --search-global <query>  Search globally on Spotify
-  isi-music --ls [--limit N]         List loaded tracks (paginate with --limit)
-  isi-music --play-id <N>            Play track by ID (from --ls)
+  isi-music --liked [--limit N]      Load liked songs (daemon only)
+  isi-music --search <query>         Search within loaded queue (daemon only)
+  isi-music --search-global <query>  Search globally on Spotify (daemon only)
+  isi-music --ls [--limit N]         List loaded tracks (daemon only)
+  isi-music --play-id <N>            Play track by ID from --ls (daemon only)
+  isi-music --play [<ID|name>]       Load playlist (daemon) or resume (TUI/daemon)
+  isi-music --now-playing [--json]   Show current track (TUI or daemon)
+  isi-music --status [--json]        Show playback status (TUI or daemon)
+  isi-music --play-pause | --pause   Control active player (TUI or daemon)
+  isi-music --seek <ms|+ms|-ms>      Seek position (TUI or daemon)
+  isi-music --volume <0-100|+n|-n>   Set or adjust volume (TUI or daemon)
+  isi-music --queue-clear            Clear queue (TUI or daemon)
+  isi-music --loop-a | --loop-b      Set A-B loop points (TUI only)
+  isi-music --loop-clear             Clear A-B loop (TUI only)
+  isi-music --speed <0.5-2.0>        Set local playback speed (TUI only)
+  isi-music --speed-up | --speed-down | --speed-reset  Adjust local speed (TUI only)
+  isi-music --queue-save             Save queue as playlist / .m3u (TUI only)
 
 DEVICE CONTROL
   isi-music --devices                List available Spotify Connect devices

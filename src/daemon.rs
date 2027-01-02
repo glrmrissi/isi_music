@@ -5,7 +5,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tracing::{info, warn};
 
 use crate::config::AppConfig;
-use crate::player::{AudioPlayer, NativePlayer, PlayerNotification};
+use crate::player::{AudioPlayer, PlayerNotification};
 use crate::spotify::SpotifyClient;
 use crate::utils::ipc::IpcListener;
 use crate::utils::lastfm::LastfmClient;
@@ -68,19 +68,17 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
     let mut listener =
         IpcListener::bind().map_err(|e| anyhow::anyhow!("failed to bind IPC endpoint: {e}"))?;
 
-    let mut spotify = crate::spotify::SpotifyClient::new().await?;
-    let access_token = spotify.get_access_token().await?;
-    crate::player::ensure_streaming_auth().await?;
+    let spotify = Arc::new(crate::spotify::SpotifyClient::new().await?);
+    if !cfg.soloist_backend() {
+        crate::player::ensure_streaming_auth().await?;
+    }
 
-    let mut player: Box<dyn AudioPlayer> = Box::new(
-        NativePlayer::new(
-            access_token,
-            true,
-            cfg.audio.librespot_bitrate(),
-            cfg.audio.gapless,
-        )
-        .await?,
-    );
+    let mut player: Box<dyn AudioPlayer> = crate::player::build_streaming_player(
+        Arc::clone(&spotify),
+        cfg.audio.librespot_bitrate(),
+        cfg.audio.gapless,
+    )
+    .await?;
 
     // MPRIS D-Bus (optional — gracefully degrades if D-Bus unavailable; Linux only)
     #[cfg(all(feature = "mpris", target_os = "linux"))]
@@ -135,11 +133,20 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
     let autoplay_enabled = cfg.autoplay_enabled();
     let mut recent_track_uris: std::collections::VecDeque<String> =
         std::collections::VecDeque::new();
+    let mut pairing_warned = false;
+    let mut last_reconnect_attempt: Option<Instant> = None;
 
     loop {
         tokio::select! {
             accept = listener.accept() => {
-                let Ok(stream) = accept else { continue };
+                let stream = match accept {
+                    Ok(s) => s,
+                    Err(e) => {
+                        warn!("daemon: IPC accept error: {e}");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                };
                 let (r, mut w) = tokio::io::split(stream);
                 let limited = tokio::io::AsyncReadExt::take(r, 4097);
                 let mut reader = BufReader::new(limited);
@@ -150,20 +157,20 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                 )
                 .await
                 {
-                    Ok(Ok(_)) if line.len() <= 4096 => {}
+                    Ok(Ok(n)) if n > 0 && line.len() <= 4096 => {}
                     _ => { continue }
                 }
 
                 let cmd = line.trim().to_string();
 
                 let response: String = if cmd == "playlists" {
-                    match list_playlists(&mut spotify).await {
+                    match list_playlists(&spotify).await {
                         Ok(list) => list,
                         Err(e) => format!("error: {e}"),
                     }
                 } else if cmd.starts_with("play ") {
                     let arg = cmd.trim_start_matches("play ").trim();
-                    match load_playlist(&mut spotify, &mut *player, &mut track_list, arg).await {
+                    match load_playlist(&spotify, &mut *player, &mut track_list, arg).await {
                         Ok(n) => {
                             progress_ms = 0;
                             scrobble_sent = false;
@@ -179,7 +186,7 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                         cmd.strip_prefix("liked --limit ")
                             .and_then(|s| s.parse::<usize>().ok())
                     };
-                    match load_liked(&mut spotify, &mut *player, &mut track_list, limit).await {
+                    match load_liked(&spotify, &mut *player, &mut track_list, limit).await {
                         Ok(n) => {
                             progress_ms = 0;
                             scrobble_sent = false;
@@ -193,7 +200,7 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                     search_in_queue(&track_list, query)
                 } else if cmd.starts_with("search-global ") {
                     let query = cmd.trim_start_matches("search-global ").trim();
-                    match search_global(&mut spotify, query).await {
+                    match search_global(&spotify, query).await {
                         Ok(results) => results,
                         Err(e) => format!("error: {e}"),
                     }
@@ -213,8 +220,21 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                     }
                 } else {
                     match cmd.as_str() {
-                        "toggle" => {
+                        "ping" => "pong".into(),
+                        "toggle" | "play-pause" => {
                             player.toggle();
+                            if player.is_playing() { "playing".into() } else { "paused".into() }
+                        }
+                        "play" => {
+                            if !player.is_playing() {
+                                player.play();
+                            }
+                            if player.is_playing() { "playing".into() } else { "paused".into() }
+                        }
+                        "pause" => {
+                            if player.is_playing() {
+                                player.pause();
+                            }
                             if player.is_playing() { "playing".into() } else { "paused".into() }
                         }
                         "next" => {
@@ -235,14 +255,88 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                         }
                         "vol+" => { player.volume_up();   format!("vol {}", player.volume()) }
                         "vol-" => { player.volume_down(); format!("vol {}", player.volume()) }
-                        "status" => status_string(&*player, &track_list, progress_ms),
+                        cmd if cmd.starts_with("volume ") => {
+                            let arg = cmd.trim_start_matches("volume ").trim();
+                            match crate::app::ipc_server::parse_relative_u64(
+                                arg,
+                                u64::from(player.volume()),
+                                Some(100),
+                            ) {
+                                Some(target) => {
+                                    player.set_volume(target as u8);
+                                    format!("volume: {}", player.volume())
+                                }
+                                None => "usage: volume <0-100|+n|-n>".into(),
+                            }
+                        }
+                        cmd if cmd.starts_with("seek ") => {
+                            let arg = cmd.trim_start_matches("seek ").trim();
+                            let max_dur = player
+                                .current_index()
+                                .and_then(|i| track_list.get(i))
+                                .map(|t| t.duration_ms)
+                                .filter(|&d| d > 0);
+                            match crate::app::ipc_server::parse_relative_u64(
+                                arg,
+                                progress_ms,
+                                max_dur,
+                            ) {
+                                Some(target) => {
+                                    let clamped = target.min(u64::from(u32::MAX));
+                                    progress_ms = clamped;
+                                    player.seek(clamped as u32);
+                                    format!("seek: {clamped}ms")
+                                }
+                                None => "usage: seek <ms|+ms|-ms>".into(),
+                            }
+                        }
+                        "status" | "now-playing" => status_string(&*player, &track_list, progress_ms),
+                        "status --json" | "now-playing --json" => {
+                            let track = player.current_index().and_then(|i| track_list.get(i));
+                            serde_json::json!({
+                                "title": track.map(|t| t.name.as_str()).unwrap_or(""),
+                                "artist": track.map(|t| t.artist.as_str()).unwrap_or(""),
+                                "album": track.map(|t| t.album.as_str()).unwrap_or(""),
+                                "uri": track.map(|t| t.uri.as_str()).unwrap_or(""),
+                                "is_playing": player.is_playing(),
+                                "progress_ms": progress_ms,
+                                "duration_ms": track.map(|t| t.duration_ms).unwrap_or(0),
+                                "volume": player.volume(),
+                                "shuffle": player.shuffle(),
+                                "repeat": format!("{:?}", player.repeat()),
+                                "speed": player.speed(),
+                                "loop_a_ms": serde_json::Value::Null,
+                                "loop_b_ms": serde_json::Value::Null,
+                                "is_local": false,
+                                "queue_len": player.user_queue().len(),
+                            })
+                            .to_string()
+                        }
+                        "queue-clear" => {
+                            player.clear_user_queue();
+                            "queue cleared".into()
+                        }
+                        cmd if matches!(
+                            cmd.split_whitespace().next().unwrap_or(""),
+                            "loop-a"
+                                | "loop-b"
+                                | "loop-clear"
+                                | "speed"
+                                | "speed-up"
+                                | "speed-down"
+                                | "speed-reset"
+                                | "queue-save"
+                        ) => {
+                            let verb = cmd.split_whitespace().next().unwrap_or("");
+                            format!("error: '{verb}' is only available in TUI mode")
+                        }
                         cmd if cmd.starts_with("ls") => {
                             let limit = cmd.strip_prefix("ls --limit ")
                                 .and_then(|s| s.parse::<usize>().ok());
                             ls_string(&*player, &track_list, limit)
                         }
                         "devices" => {
-                            match list_devices(&mut spotify).await {
+                            match list_devices(&spotify).await {
                                 Ok(list) => list,
                                 Err(e) => format!("error: {e}"),
                             }
@@ -252,7 +346,7 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                             if name.is_empty() {
                                 "usage: device <name>".into()
                             } else {
-                                match set_device(&mut spotify, name).await {
+                                match set_device(&spotify, name).await {
                                     Ok(msg) => msg,
                                     Err(e) => format!("error: {e}"),
                                 }
@@ -448,6 +542,59 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                                 }
                             }
                         }
+                        PlayerNotification::PairingRequired => {
+                            if !pairing_warned {
+                                pairing_warned = true;
+                                warn!(
+                                    "daemon: Spotify pairing needed: open the Spotify app and select the 'isi-music' device"
+                                );
+                            }
+                        }
+                        PlayerNotification::Playing | PlayerNotification::TrackChanged => {
+                            pairing_warned = false;
+                        }
+                        PlayerNotification::SessionLost => {
+                            let can_retry = last_reconnect_attempt
+                                .is_none_or(|t| t.elapsed() >= Duration::from_secs(10));
+                            if can_retry {
+                                last_reconnect_attempt = Some(Instant::now());
+                                warn!("daemon: streaming session lost, reconnecting...");
+                                match tokio::time::timeout(
+                                    Duration::from_secs(20),
+                                    crate::player::build_streaming_player(
+                                        Arc::clone(&spotify),
+                                        cfg.audio.librespot_bitrate(),
+                                        cfg.audio.gapless,
+                                    ),
+                                )
+                                .await
+                                {
+                                    Ok(Ok(mut new_player)) => {
+                                        info!("daemon: streaming session reconnected");
+                                        if !track_list.is_empty() {
+                                            let saved_idx = player
+                                                .current_index()
+                                                .unwrap_or(0)
+                                                .min(track_list.len().saturating_sub(1));
+                                            let saved_uris = track_list
+                                                .iter()
+                                                .map(|t| t.uri.clone())
+                                                .collect();
+                                            new_player.set_queue(saved_uris, saved_idx);
+                                        }
+                                        player = new_player;
+                                        pairing_warned = false;
+                                        break;
+                                    }
+                                    Ok(Err(e)) => {
+                                        warn!("daemon: reconnect failed: {e:#}");
+                                    }
+                                    Err(_) => {
+                                        warn!("daemon: reconnect timed out");
+                                    }
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -505,7 +652,7 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
 }
 
 async fn load_playlist(
-    spotify: &mut SpotifyClient,
+    spotify: &SpotifyClient,
     player: &mut dyn AudioPlayer,
     track_list: &mut Vec<TrackInfo>,
     uri_or_id_or_name: &str,
@@ -573,7 +720,7 @@ async fn load_playlist(
 }
 
 async fn load_liked(
-    spotify: &mut SpotifyClient,
+    spotify: &SpotifyClient,
     player: &mut dyn AudioPlayer,
     track_list: &mut Vec<TrackInfo>,
     limit: Option<usize>,
@@ -682,7 +829,7 @@ fn unix_now() -> u64 {
 }
 
 /// List all user playlists with name and ID.
-async fn list_playlists(spotify: &mut SpotifyClient) -> Result<String> {
+async fn list_playlists(spotify: &SpotifyClient) -> Result<String> {
     let playlists = spotify.fetch_playlists().await?;
     if playlists.is_empty() {
         return Ok("no playlists found".into());
@@ -720,7 +867,7 @@ fn search_in_queue(tracks: &[TrackInfo], query: &str) -> String {
 }
 
 /// Search globally on Spotify (tracks, albums, artists, playlists).
-async fn search_global(spotify: &mut SpotifyClient, query: &str) -> Result<String> {
+async fn search_global(spotify: &SpotifyClient, query: &str) -> Result<String> {
     let results = spotify.search_all(query).await?;
     let mut lines = Vec::new();
 
@@ -760,7 +907,7 @@ async fn search_global(spotify: &mut SpotifyClient, query: &str) -> Result<Strin
 }
 
 /// List available Spotify Connect devices.
-async fn list_devices(spotify: &mut SpotifyClient) -> Result<String> {
+async fn list_devices(spotify: &SpotifyClient) -> Result<String> {
     let devices = spotify.fetch_devices().await?;
     if devices.is_empty() {
         return Ok("no devices found".into());
@@ -782,7 +929,7 @@ async fn list_devices(spotify: &mut SpotifyClient) -> Result<String> {
 }
 
 /// Transfer playback to a device by name (fuzzy match).
-async fn set_device(spotify: &mut SpotifyClient, name: &str) -> Result<String> {
+async fn set_device(spotify: &SpotifyClient, name: &str) -> Result<String> {
     let devices = spotify.fetch_devices().await?;
     let name_lower = name.to_lowercase();
     let match_id = devices
