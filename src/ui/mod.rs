@@ -229,6 +229,9 @@ impl Ui {
             self.render_recursive(frame, state, root_area, &layout_tree);
         } else {
             let mut layout_tree = self.theme.layout_tree.clone();
+            if state.show_lyrics && !layout_has_lyrics(&layout_tree) {
+                layout_tree = inject_lyrics_strip(layout_tree);
+            }
             if state.show_ascii_art
                 && let Some(lines) = self.theme.load_ascii_art()
                 && !lines.is_empty()
@@ -268,5 +271,46 @@ impl Ui {
         self.render_jump_menu(frame, state, area);
         self.render_osd(frame, state, area);
         self.debug_overlay.render(frame, area);
+    }
+}
+
+fn layout_has_lyrics(node: &LayoutNode) -> bool {
+    if matches!(
+        node.widget,
+        Some(UiWidget::Lyrics | UiWidget::FullscreenLyrics)
+    ) {
+        return true;
+    }
+    node.children
+        .as_deref()
+        .is_some_and(|children| children.iter().any(layout_has_lyrics))
+}
+
+fn inject_lyrics_strip(mut root: LayoutNode) -> LayoutNode {
+    let strip = LayoutNode {
+        widget: Some(UiWidget::Lyrics),
+        direction: None,
+        constraints: None,
+        children: None,
+    };
+    if root.direction == Some(SerializableDirection::Vertical)
+        && let Some(children) = root.children.as_mut()
+        && let Some(constraints) = root.constraints.as_mut()
+        && children.len() >= 2
+        && children.len() == constraints.len()
+    {
+        let insert_at = children.len() - 1;
+        children.insert(insert_at, strip);
+        constraints.insert(insert_at, SerializableConstraint::Length(3));
+        return root;
+    }
+    LayoutNode {
+        direction: Some(SerializableDirection::Vertical),
+        constraints: Some(vec![
+            SerializableConstraint::Fill(1),
+            SerializableConstraint::Length(3),
+        ]),
+        widget: None,
+        children: Some(vec![root, strip]),
     }
 }
