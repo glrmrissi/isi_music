@@ -165,6 +165,7 @@ impl App {
                             }
                             _ => format!("Failed to create Spotify player: {err}"),
                         };
+                        self.player_mgr.last_failed_player_error = Some(status.clone());
                         self.state.status_msg = Some(crate::ui::StatusMsg::error(status.clone()));
                         self.debug_overlay
                             .log(LogLevel::Api, format!("{status}: {err}"));
@@ -225,6 +226,7 @@ impl App {
         self.state.playback.speed = player.speed();
         self.player_mgr.player = Some(player);
         self.player_mgr.last_failed_player_attempt = None;
+        self.player_mgr.last_failed_player_error = None;
         self.player_mgr.last_failed_local_attempt = None;
         self.player_mgr
             .flush_pending_queue(self.player_mgr.local_active);
@@ -354,6 +356,7 @@ impl App {
             player.set_visualizer_enabled(self.state.show_visualizer);
             player.set_mono_enabled(self.state.mono_audio);
             player.set_eq_gains(self.state.eq_gains);
+            self.state.playback.speed = player.speed();
         }
     }
 

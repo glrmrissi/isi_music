@@ -154,13 +154,17 @@ pub(crate) async fn run_soloist_setup(cfg: &mut crate::config::AppConfig) -> Res
 
     let theme = dialoguer::theme::ColorfulTheme::default();
     let key: String = dialoguer::Password::with_theme(&theme)
-        .with_prompt("Paste your Soloist API key (empty to keep current)")
+        .with_prompt("Paste your Soloist API key (input is hidden, empty to keep current)")
         .allow_empty_password(true)
         .interact()?;
 
-    if !key.trim().is_empty() {
-        match crate::player::soloist::process::store_api_key(key.trim()).await {
-            Ok(()) => println!("API key stored in the soloist data directory."),
+    let key = key.trim();
+    if !key.is_empty() {
+        match crate::player::soloist::process::store_api_key(key).await {
+            Ok(()) => println!(
+                "API key stored in the soloist data directory ({} chars).",
+                key.len()
+            ),
             Err(e) => {
                 println!(" FAILED");
                 println!("Error storing key: {e:#}");

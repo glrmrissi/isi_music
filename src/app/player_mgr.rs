@@ -83,6 +83,7 @@ pub struct PlayerManager {
     pub progress_at_play_start: u64,
     pub initial_sync_done: bool,
     pub last_failed_player_attempt: Option<Instant>,
+    pub last_failed_player_error: Option<String>,
     pub last_failed_local_attempt: Option<Instant>,
     pub pending_player_restore: Option<PlayerRestore>,
     pub pending_player_build: Option<(crate::app::deferred::PlayerBuildKind, Instant)>,
@@ -119,6 +120,7 @@ impl PlayerManager {
             progress_at_play_start: 0,
             initial_sync_done: false,
             last_failed_player_attempt: None,
+            last_failed_player_error: None,
             last_failed_local_attempt: None,
             pending_player_restore: None,
             pending_player_build: None,
@@ -195,10 +197,20 @@ impl PlayerManager {
             self.band_energies = self.player.as_ref().and_then(|p| p.band_energies());
             return PlayerReadiness::Ready;
         }
-        if let Some((_, since)) = self.pending_player_build {
-            let downloading = crate::player::soloist::binary::DOWNLOAD_IN_PROGRESS
-                .load(std::sync::atomic::Ordering::Relaxed);
-            if downloading || since.elapsed() < Duration::from_secs(30) {
+        if let Some((kind, since)) = self.pending_player_build {
+            let is_spotify_build = matches!(
+                kind,
+                crate::app::deferred::PlayerBuildKind::Spotify
+                    | crate::app::deferred::PlayerBuildKind::Reconnect
+            );
+            let downloading = is_spotify_build
+                && crate::player::soloist::binary::DOWNLOAD_IN_PROGRESS
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            if downloading {
+                self.pending_player_build = Some((kind, Instant::now()));
+                return PlayerReadiness::Pending;
+            }
+            if since.elapsed() < Duration::from_secs(30) {
                 return PlayerReadiness::Pending;
             }
             tracing::warn!("Pending player build timed out without event; re-issuing");
@@ -207,9 +219,10 @@ impl PlayerManager {
         if let Some(t) = self.last_failed_player_attempt
             && t.elapsed() < Duration::from_secs(10)
         {
-            state.status_msg = Some(crate::ui::StatusMsg::error(
-                "Spotify streaming unavailable — retry in a few seconds".to_string(),
-            ));
+            let msg = self.last_failed_player_error.clone().unwrap_or_else(|| {
+                "Spotify streaming unavailable, retry in a few seconds".to_string()
+            });
+            state.status_msg = Some(crate::ui::StatusMsg::error(msg));
             return PlayerReadiness::Unavailable;
         }
         self.last_failed_player_attempt = Some(Instant::now());
@@ -253,10 +266,20 @@ impl PlayerManager {
             self.band_energies = self.player.as_ref().and_then(|p| p.band_energies());
             return PlayerReadiness::Ready;
         }
-        if let Some((_, since)) = self.pending_player_build {
-            let downloading = crate::player::soloist::binary::DOWNLOAD_IN_PROGRESS
-                .load(std::sync::atomic::Ordering::Relaxed);
-            if downloading || since.elapsed() < Duration::from_secs(30) {
+        if let Some((kind, since)) = self.pending_player_build {
+            let is_spotify_build = matches!(
+                kind,
+                crate::app::deferred::PlayerBuildKind::Spotify
+                    | crate::app::deferred::PlayerBuildKind::Reconnect
+            );
+            let downloading = is_spotify_build
+                && crate::player::soloist::binary::DOWNLOAD_IN_PROGRESS
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            if downloading {
+                self.pending_player_build = Some((kind, Instant::now()));
+                return PlayerReadiness::Pending;
+            }
+            if since.elapsed() < Duration::from_secs(30) {
                 return PlayerReadiness::Pending;
             }
             tracing::warn!("Pending player build timed out without event; re-issuing");

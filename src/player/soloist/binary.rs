@@ -302,9 +302,19 @@ pub async fn ensure_binary(http: &reqwest::Client) -> Result<EnsureOutcome> {
 }
 
 pub fn data_dir() -> PathBuf {
-    dirs::data_dir()
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("soloist")
+    #[cfg(windows)]
+    {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("soloist")
+            .join("data")
+    }
+    #[cfg(not(windows))]
+    {
+        dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("soloist")
+    }
 }
 
 #[cfg(test)]

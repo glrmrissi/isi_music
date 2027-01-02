@@ -81,12 +81,17 @@ pub(super) async fn configure_spotify(cfg: &mut AppConfig) -> anyhow::Result<()>
             style("(requires Spotify Premium; each user generates their own key)").dim()
         );
         let key: String = Password::with_theme(&dialog_theme())
-            .with_prompt("Soloist API key (empty to configure later)")
+            .with_prompt("Soloist API key (input is hidden, empty to configure later)")
             .allow_empty_password(true)
             .interact()?;
-        if !key.trim().is_empty() {
-            match crate::player::soloist::process::store_api_key(key.trim()).await {
-                Ok(()) => println!("  {}  API key stored.", style("[OK]").green()),
+        let key = key.trim();
+        if !key.is_empty() {
+            match crate::player::soloist::process::store_api_key(key).await {
+                Ok(()) => println!(
+                    "  {}  API key stored ({} chars).",
+                    style("[OK]").green(),
+                    key.len()
+                ),
                 Err(e) => {
                     println!("  {}  key NOT stored: {e:#}", style("[!!]").red());
                     println!(
@@ -95,6 +100,11 @@ pub(super) async fn configure_spotify(cfg: &mut AppConfig) -> anyhow::Result<()>
                     );
                 }
             }
+        } else {
+            println!(
+                "  {}  No key entered; configure later.",
+                style("[--]").dim()
+            );
         }
         if !crate::player::soloist::process::soloist_process_running() {
             let pair_now = Confirm::with_theme(&dialog_theme())
