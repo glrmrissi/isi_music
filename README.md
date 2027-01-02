@@ -407,7 +407,25 @@ See [DEVELOPING.md](DEVELOPING.md).
 
 Run `isi-music setup-spotify` again for the Web API, or `isi-music setup-soloist` if streaming fails to start. Leave the Client ID blank only for streaming-only mode.
 
+When pasting your Soloist API key into `isi-music setup-soloist`, input is hidden for security. After pressing Enter, the command prints the number of characters stored so you can confirm the paste worked.
+
 On WSL, run the Linux binary from inside WSL. The browser opens in Windows and the callback is forwarded to the WSL process.
+
+### Soloist pairing times out on Windows
+
+On Windows, Soloist stores its data under `%LOCALAPPDATA%\soloist\data`. If `isi-music` shows up in Spotify Connect but pairing stays stuck on connecting and fails with `session_http_transport_error` or `session_auth_code_grant_failure`, the IPv6 route to `accounts.spotify.com` on your network may be timing out while IPv4 works.
+
+In an elevated PowerShell window, temporarily prefer IPv4 during the one-time pairing:
+
+```powershell
+netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 46 4
+```
+
+Run `isi-music setup-soloist`, select `isi-music` in Spotify Connect, and once pairing succeeds restore the default prefix policy:
+
+```powershell
+netsh interface ipv6 set prefixpolicy ::ffff:0:0/96 35 4
+```
 
 ### Local files show unknown metadata
 
