@@ -36,49 +36,67 @@ pub fn spawn(app_tx: mpsc::UnboundedSender<AppEvent>) -> TuiIpcGuard {
     info!("TUI IPC listening on {}", listener.describe());
     tokio::spawn(async move {
         loop {
-            let Ok(stream) = listener.accept().await else {
-                continue;
+            let stream = match listener.accept().await {
+                Ok(s) => s,
+                Err(e) => {
+                    warn!("TUI IPC accept error: {e}");
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
             };
-            let (r, mut w) = tokio::io::split(stream);
-            let limited = tokio::io::AsyncReadExt::take(r, 4097);
-            let mut reader = BufReader::new(limited);
-            let mut line = String::new();
-            match tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line)).await {
-                Ok(Ok(n)) if n > 0 && line.len() <= 4096 => {}
-                _ => continue,
-            }
-            let cmd = line.trim().to_string();
-            let is_queue_save = cmd == "queue-save";
-            let (reply_tx, reply_rx) = oneshot::channel();
-            if app_tx
-                .send(AppEvent::apply(move |app| {
-                    app.needs_redraw = true;
-                    if cmd == "queue-save" {
-                        app.queue_save_with_reply(Some(reply_tx));
-                    } else {
-                        let resp = handle_command(app, &cmd);
-                        let _ = reply_tx.send(resp);
+            let app_tx = app_tx.clone();
+            tokio::spawn(async move {
+                let (r, mut w) = tokio::io::split(stream);
+                let limited = tokio::io::AsyncReadExt::take(r, 4097);
+                let mut reader = BufReader::new(limited);
+                let mut line = String::new();
+                match tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line))
+                    .await
+                {
+                    Ok(Ok(n)) if n > 0 && line.len() <= 4096 => {}
+                    Ok(Ok(_)) if line.len() > 4096 => {
+                        let _ = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            w.write_all(b"error: command too long\n"),
+                        )
+                        .await;
+                        return;
                     }
-                }))
-                .is_err()
-            {
-                break;
-            }
-            let wait = if is_queue_save {
-                Duration::from_secs(15)
-            } else {
-                Duration::from_secs(2)
-            };
-            let response = tokio::time::timeout(wait, reply_rx)
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .unwrap_or_else(|| "error: TUI did not respond".to_string());
-            let _ = tokio::time::timeout(
-                Duration::from_secs(5),
-                w.write_all(format!("{response}\n").as_bytes()),
-            )
-            .await;
+                    _ => return,
+                }
+                let cmd = line.trim().to_string();
+                let is_queue_save = cmd == "queue-save";
+                let (reply_tx, reply_rx) = oneshot::channel();
+                if app_tx
+                    .send(AppEvent::apply(move |app| {
+                        app.needs_redraw = true;
+                        if cmd == "queue-save" {
+                            app.queue_save_with_reply(Some(reply_tx));
+                        } else {
+                            let resp = handle_command(app, &cmd);
+                            let _ = reply_tx.send(resp);
+                        }
+                    }))
+                    .is_err()
+                {
+                    return;
+                }
+                let wait = if is_queue_save {
+                    Duration::from_secs(15)
+                } else {
+                    Duration::from_secs(2)
+                };
+                let response = tokio::time::timeout(wait, reply_rx)
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .unwrap_or_else(|| "error: TUI did not respond".to_string());
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    w.write_all(format!("{response}\n").as_bytes()),
+                )
+                .await;
+            });
         }
     });
     TuiIpcGuard(true)
@@ -133,13 +151,23 @@ pub(crate) fn handle_command(app: &mut App, raw: &str) -> String {
         if !app.state.playback.is_playing {
             app.dispatch(Action::PlayPause);
         }
-        return "playing".to_string();
+        return if app.state.playback.is_playing {
+            "playing"
+        } else {
+            "paused"
+        }
+        .to_string();
     }
     if cmd == "pause" {
         if app.state.playback.is_playing {
             app.dispatch(Action::PlayPause);
         }
-        return "paused".to_string();
+        return if app.state.playback.is_playing {
+            "playing"
+        } else {
+            "paused"
+        }
+        .to_string();
     }
     if cmd == "next" {
         app.dispatch(Action::NextTrack);
@@ -184,7 +212,7 @@ pub(crate) fn handle_command(app: &mut App, raw: &str) -> String {
         if app.state.playback.is_playing {
             app.player_mgr.playing_started_at = Some(Instant::now());
         }
-        let _ = app.seek_tx.send(target as u32);
+        let _ = app.seek_tx.send(target.min(u64::from(u32::MAX)) as u32);
         return format!("seek: {target}ms");
     }
     if cmd == "loop-a" {
@@ -240,6 +268,9 @@ pub(crate) fn handle_command(app: &mut App, raw: &str) -> String {
         let Ok(val) = arg.trim().parse::<f32>() else {
             return "usage: speed <0.5-2.0>".to_string();
         };
+        if !val.is_finite() {
+            return "usage: speed <0.5-2.0>".to_string();
+        }
         app.set_playback_speed(val);
         return app
             .state

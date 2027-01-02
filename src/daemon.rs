@@ -139,7 +139,14 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
     loop {
         tokio::select! {
             accept = listener.accept() => {
-                let Ok(stream) = accept else { continue };
+                let stream = match accept {
+                    Ok(s) => s,
+                    Err(e) => {
+                        warn!("daemon: IPC accept error: {e}");
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                        continue;
+                    }
+                };
                 let (r, mut w) = tokio::io::split(stream);
                 let limited = tokio::io::AsyncReadExt::take(r, 4097);
                 let mut reader = BufReader::new(limited);
@@ -150,7 +157,7 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                 )
                 .await
                 {
-                    Ok(Ok(_)) if line.len() <= 4096 => {}
+                    Ok(Ok(n)) if n > 0 && line.len() <= 4096 => {}
                     _ => { continue }
                 }
 
@@ -222,13 +229,13 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                             if !player.is_playing() {
                                 player.play();
                             }
-                            "playing".into()
+                            if player.is_playing() { "playing".into() } else { "paused".into() }
                         }
                         "pause" => {
                             if player.is_playing() {
                                 player.pause();
                             }
-                            "paused".into()
+                            if player.is_playing() { "playing".into() } else { "paused".into() }
                         }
                         "next" => {
                             if player.next() {
@@ -275,9 +282,10 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                                 max_dur,
                             ) {
                                 Some(target) => {
-                                    progress_ms = target;
-                                    player.seek(target as u32);
-                                    format!("seek: {target}ms")
+                                    let clamped = target.min(u64::from(u32::MAX));
+                                    progress_ms = clamped;
+                                    player.seek(clamped as u32);
+                                    format!("seek: {clamped}ms")
                                 }
                                 None => "usage: seek <ms|+ms|-ms>".into(),
                             }
@@ -561,8 +569,19 @@ pub async fn run(cfg: AppConfig) -> Result<()> {
                                 )
                                 .await
                                 {
-                                    Ok(Ok(new_player)) => {
+                                    Ok(Ok(mut new_player)) => {
                                         info!("daemon: streaming session reconnected");
+                                        if !track_list.is_empty() {
+                                            let saved_idx = player
+                                                .current_index()
+                                                .unwrap_or(0)
+                                                .min(track_list.len().saturating_sub(1));
+                                            let saved_uris = track_list
+                                                .iter()
+                                                .map(|t| t.uri.clone())
+                                                .collect();
+                                            new_player.set_queue(saved_uris, saved_idx);
+                                        }
                                         player = new_player;
                                         pairing_warned = false;
                                         break;

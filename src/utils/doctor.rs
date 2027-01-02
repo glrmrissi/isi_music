@@ -397,6 +397,7 @@ async fn check_soloist() -> Vec<CheckResult> {
             std::time::Duration::from_secs(5),
             tokio::process::Command::new(&path)
                 .arg("--version")
+                .kill_on_drop(true)
                 .output(),
         )
         .await;

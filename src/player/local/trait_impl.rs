@@ -92,6 +92,9 @@ impl AudioPlayer for LocalPlayer {
     }
 
     fn set_speed(&mut self, speed: f32) -> bool {
+        if !speed.is_finite() {
+            return false;
+        }
         let clamped = (speed * 20.0).round() / 20.0;
         let clamped = clamped.clamp(0.5, 2.0);
         self.speed = clamped;

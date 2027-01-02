@@ -125,8 +125,8 @@ impl LocalPlayer {
         } else {
             self.sink.append(decoder);
         }
-        self.sink.play();
         self.sink.set_speed(self.speed);
+        self.sink.play();
 
         if record_history
             && self.shuffle
@@ -188,8 +188,8 @@ impl LocalPlayer {
         } else {
             self.sink.append(decoder);
         }
-        self.sink.play();
         self.sink.set_speed(self.speed);
+        self.sink.play();
 
         self.current_idx = None;
         self.temp_playing = Some(temp_idx);

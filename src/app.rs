@@ -759,6 +759,8 @@ impl App {
                         true
                     };
                     if !ok {
+                        self.state.playback.loop_a_ms = None;
+                        self.state.playback.loop_b_ms = None;
                         self.state.status_msg = Some(crate::ui::StatusMsg::error(
                             "Seek not supported for this file".to_string(),
                         ));

@@ -135,9 +135,8 @@ impl App {
         let spotify_skipped = !spotify_uris.is_empty() && !can_spotify;
 
         if !local.is_empty() && !can_spotify {
-            let local_for_file = local;
             tokio::task::spawn_blocking(move || {
-                let res = save_local_m3u(&local_for_file, &stamp);
+                let res = save_local_m3u(&local, &stamp);
                 let _ = tx.send(AppEvent::apply(move |app| {
                     let msg = match res {
                         Ok(path) => {
@@ -194,7 +193,15 @@ impl App {
                     .create_playlist(&playlist_name, false, Some("Saved from isi-music queue"))
                     .await?;
                 for chunk in spotify_uris.chunks(100) {
-                    spotify.add_tracks_to_playlist(&pl.id, chunk, None).await?;
+                    spotify
+                        .add_tracks_to_playlist(&pl.id, chunk, None)
+                        .await
+                        .map_err(|e| {
+                            anyhow::anyhow!(
+                                "created playlist \"{}\" but failed adding tracks: {e}",
+                                pl.name
+                            )
+                        })?;
                 }
                 Ok::<_, anyhow::Error>(pl)
             }
@@ -249,11 +256,12 @@ pub fn format_m3u(tracks: &[QueuedTrack]) -> String {
     let mut out = String::from("#EXTM3U\n");
     for t in tracks {
         let secs = t.duration_ms / 1000;
-        let label = if t.artist.is_empty() {
+        let raw_label = if t.artist.is_empty() {
             t.name.clone()
         } else {
             format!("{} - {}", t.artist, t.name)
         };
+        let label = crate::app::metadata::sanitize_inline(&raw_label);
         let path = LocalTrack::uri_to_path(&t.uri);
         out.push_str(&format!("#EXTINF:{secs},{label}\n{}\n", path.display()));
     }
@@ -267,7 +275,12 @@ fn save_local_m3u(tracks: &[QueuedTrack], stamp: &str) -> Result<PathBuf> {
     let dir = base.join("isi-music").join("queues");
     std::fs::create_dir_all(&dir)
         .with_context(|| format!("failed to create queue dir {}", dir.display()))?;
-    let path = dir.join(format!("queue-{stamp}.m3u"));
+    let mut path = dir.join(format!("queue-{stamp}.m3u"));
+    let mut counter = 1u32;
+    while path.exists() {
+        path = dir.join(format!("queue-{stamp}-{counter}.m3u"));
+        counter += 1;
+    }
     std::fs::write(&path, format_m3u(tracks))
         .with_context(|| format!("failed to write {}", path.display()))?;
     Ok(path)

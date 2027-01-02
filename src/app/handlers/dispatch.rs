@@ -148,7 +148,9 @@ impl App {
                             .and_then(|idx| sr.tracks.get(idx).map(map)),
                         crate::ui::SearchPanel::Podcasts => {
                             sr.podcast_list.selected().and_then(|idx| {
-                                sr.episodes.get(idx.saturating_sub(sr.shows.len())).map(map)
+                                idx.checked_sub(sr.shows.len())
+                                    .and_then(|i| sr.episodes.get(i))
+                                    .map(map)
                             })
                         }
                         _ => None,
@@ -207,16 +209,26 @@ impl App {
                         )));
                         self.sync_queue_display();
                     } else {
+                        if !is_local && !self.spotify_enabled {
+                            self.state.status_msg = Some(crate::ui::StatusMsg::info(
+                                "Spotify is disabled".to_string(),
+                            ));
+                            return;
+                        }
                         let no_players = self.player_mgr.player.is_none()
                             && self.player_mgr.parked_player.is_none();
                         if no_players {
+                            let prev_status =
+                                self.state.status_msg.as_ref().map(|m| m.text.clone());
                             let readiness = if is_local {
                                 self.ensure_local_player()
                             } else {
                                 self.ensure_spotify_player()
                             };
                             if readiness == crate::app::deferred::PlayerReadiness::Unavailable {
-                                if self.state.status_msg.is_none() {
+                                if self.state.status_msg.as_ref().map(|m| m.text.as_str())
+                                    == prev_status.as_deref()
+                                {
                                     self.state.status_msg = Some(crate::ui::StatusMsg::info(
                                         "Start playback first to add to queue".to_string(),
                                     ));
